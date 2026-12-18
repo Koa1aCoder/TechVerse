@@ -6,7 +6,7 @@ Explore technology and discover tomorrow through lessons, quizzes, a coding play
 
 With Node.js installed, run `npm start` and open <http://localhost:3000>. Set `PORT` to use a different port. No dependencies or build step are required.
 
-Run the focused checks with `npm test`. Progress and best scores are stored in the browser's local storage on the current device; clearing browser data removes them. The playground runs user code in a sandboxed preview.
+Run the focused checks with `npm test`. Named profiles, XP, streaks, saved discoveries, and other progress are stored in browser local storage on the current device; clearing browser data removes them. Profiles are local, not sign-in accounts, and do not sync between devices. The playground runs user code in a sandboxed preview.
 
 ## Publish the public site
 

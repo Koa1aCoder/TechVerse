@@ -1,8 +1,13 @@
 import { topics, trivia, codingQuiz, facts, badges } from './data.js';
-import { emptyProgress, normalizeProgress, completeActivity, scoreAnswers } from './progress.js';
+import { normalizeProgress, completeActivity, scoreAnswers } from './progress.js';
+import {
+  activeProfile, avatarOptions, completeCourse, createProfile, currentStreak, normalizeUserState,
+  recordLearningDay, recordPlayedGame, switchProfile, toggleSavedDiscovery, updateProfile, xpLevel
+} from './profiles.js';
 
 const app = document.querySelector('#app');
-const storageKey = 'techverse-progress-v1';
+const storageKey = 'techverse-users-v1';
+const legacyStorageKey = 'techverse-progress-v1';
 const navigation = [
   ['home', '⌂', 'Dashboard'], ['ai', '✳', 'AI Discovery'], ['coding', '⌨', 'Coding Playground'],
   ['robotics', '⌘', 'Robotics Lab'], ['cyber', '◇', 'Cybersecurity'], ['future', '✦', 'Future Tech'],
@@ -13,13 +18,25 @@ const resources = [
   { id: 'coding', title: 'Coding Playground', category: 'Coding', icon: '⌨', color: 'blue', description: 'Write real HTML, CSS, and JavaScript and see what you create.' },
   { id: 'games', title: 'Tech Games', category: 'Games', icon: '♧', color: 'gold', description: 'Play trivia, solve coding puzzles, and put your memory to the test.' }
 ];
-let progress = emptyProgress();
+let userState = normalizeUserState(null);
+let profile = activeProfile(userState);
+let progress = profile.progress;
 let storageWarning = '';
 try {
-  const saved = localStorage.getItem(storageKey);
-  if (saved) progress = normalizeProgress(JSON.parse(saved));
+  const savedUsers = localStorage.getItem(storageKey);
+  if (savedUsers) {
+    userState = normalizeUserState(JSON.parse(savedUsers));
+  } else {
+    const savedProgress = localStorage.getItem(legacyStorageKey);
+    if (savedProgress) {
+      profile = { ...profile, progress: normalizeProgress(JSON.parse(savedProgress)) };
+      userState.profiles[0] = profile;
+    }
+  }
+  profile = activeProfile(userState);
+  progress = profile.progress;
 } catch {
-  storageWarning = 'Progress could not be loaded or saved in this browser. You can still explore and play.';
+  storageWarning = 'Profiles could not be loaded or saved in this browser. You can still explore and play.';
 }
 let search = '';
 let category = 'All';
@@ -52,22 +69,49 @@ const button = (label, action, style = 'primary') => `<button class="button ${st
 function saveActivity(id, points, score) {
   const result = completeActivity(progress, id, points, score);
   progress = result.progress;
+  profile = recordLearningDay({ ...profile, progress });
+  saveUserState();
+  return result.firstTime;
+}
+
+function saveUserState() {
+  userState = normalizeUserState({
+    ...userState,
+    profiles: userState.profiles.map(item => item.id === profile.id ? profile : item)
+  });
+  profile = activeProfile(userState);
+  progress = profile.progress;
   try {
-    localStorage.setItem(storageKey, JSON.stringify(progress));
+    localStorage.setItem(storageKey, JSON.stringify(userState));
   } catch {
-    storageWarning = 'Progress could not be saved in this browser. You can still explore and play.';
+    storageWarning = 'Profiles could not be saved in this browser. You can still explore and play.';
   }
   updateChrome();
-  return result.firstTime;
 }
 
 function updateChrome() {
   document.querySelectorAll('[data-points]').forEach(node => { node.textContent = progress.points; });
+  document.querySelectorAll('[data-profile-name]').forEach(node => { node.textContent = profile.name; });
+  document.querySelectorAll('[data-profile-avatar]').forEach(node => { node.textContent = profile.avatar; });
+  document.querySelectorAll('[data-profile-level]').forEach(node => { node.textContent = xpLevel(progress.points).level; });
   const notice = document.querySelector('#storage-notice');
   if (notice) {
     notice.textContent = storageWarning;
     notice.hidden = !storageWarning;
   }
+}
+
+function renderProfileDialog() {
+  const root = document.querySelector('#profile-dialog-root');
+  if (!root) return;
+  root.innerHTML = `<div class="dialog-backdrop"><section class="profile-dialog" role="dialog" aria-modal="true" aria-labelledby="profile-title">
+    <div class="dialog-heading"><div><span class="eyebrow">Your account on this device</span><h2 id="profile-title">Profiles</h2></div><button class="icon-button" data-action="close-profile" aria-label="Close profiles">×</button></div>
+    <p class="dialog-note">Each profile keeps its own XP, streak, courses, and saved discoveries in this browser.</p>
+    <div class="profile-list">${userState.profiles.map(item => `<div class="profile-row"><span class="avatar">${escapeHTML(item.avatar)}</span><span class="profile-row-name"><strong>${escapeHTML(item.name)}</strong><small>Level ${xpLevel(item.progress.points).level} · ${item.progress.points} XP</small></span>${item.id === profile.id ? '<span class="current-profile">Current</span>' : `<button class="button secondary compact-button" data-action="switch-profile:${escapeHTML(item.id)}">Switch</button>`}</div>`).join('')}</div>
+    <form id="edit-profile-form" class="profile-form"><h3>Edit current profile</h3><label for="profile-name">Display name</label><input id="profile-name" name="name" maxlength="32" required value="${escapeHTML(profile.name)}"><label for="profile-avatar">Avatar</label><select id="profile-avatar" name="avatar">${avatarOptions.map(avatar => `<option value="${escapeHTML(avatar)}" ${profile.avatar === avatar ? 'selected' : ''}>${escapeHTML(avatar)}</option>`).join('')}</select><button class="button primary" type="submit">Save profile</button></form>
+    <form id="create-profile-form" class="profile-form"><h3>Add another profile</h3><label for="new-profile-name">Display name</label><input id="new-profile-name" name="name" maxlength="32" required placeholder="e.g. Alex"><label for="new-profile-avatar">Choose an avatar</label><select id="new-profile-avatar" name="avatar">${avatarOptions.map(avatar => `<option value="${escapeHTML(avatar)}">${escapeHTML(avatar)}</option>`).join('')}</select><button class="button secondary" type="submit">Create profile</button><p class="form-feedback" role="status"></p></form>
+  </section></div>`;
+  root.querySelector('#profile-name')?.focus();
 }
 
 function renderShell() {
@@ -76,17 +120,17 @@ function renderShell() {
       <a href="#home" class="brand" aria-label="TechVerse home"><span class="brand-mark">✦</span><span>Tech<span>Verse</span></span></a>
       <div class="nav-label">Explore</div>
       <nav class="nav" aria-label="Main navigation">${navigation.map(([id, icon, label]) => `<a href="#${id}" data-route="${id}"><span class="nav-icon" aria-hidden="true">${icon}</span>${label}</a>`).join('')}</nav>
-      <div class="sidebar-bottom"><div class="avatar">T</div><strong>Tech Explorer</strong>Ready to discover?</div>
+      <button class="sidebar-bottom profile-shortcut" data-action="open-profile" aria-label="Manage profiles"><span class="avatar" data-profile-avatar>${escapeHTML(profile.avatar)}</span><strong data-profile-name>${escapeHTML(profile.name)}</strong><span>Manage profile ↗</span></button>
     </aside>
     <main class="main">
       <header class="topbar"><div class="top-welcome"><strong>Your universe awaits.</strong>Keep exploring, keep growing.</div>
-        <div class="top-actions"><label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Search anything..." aria-label="Search TechVerse"></label><div class="points"><b>✦</b><span data-points>${progress.points}</span> pts</div><div class="avatar" aria-hidden="true">T</div></div>
+        <div class="top-actions"><label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Search anything..." aria-label="Search TechVerse"></label><div class="points"><b>✦</b><span data-points>${progress.points}</span> XP · Lv <span data-profile-level>${xpLevel(progress.points).level}</span></div><button class="avatar profile-trigger" data-action="open-profile" aria-label="Manage profiles"><span data-profile-avatar>${escapeHTML(profile.avatar)}</span></button></div>
       </header>
       <div class="content"><div id="storage-notice" class="notice" role="status" hidden></div><div id="view"></div>
         <footer class="footer"><span>© ${new Date().getFullYear()} TechVerse. Made for curious minds.</span><span>Explore technology. Discover tomorrow. ✦</span></footer>
       </div>
     </main>
-  </div>`;
+  </div><div id="profile-dialog-root"></div>`;
   document.querySelector('#search').addEventListener('input', event => {
     search = event.target.value.trim();
     category = 'All';
@@ -107,7 +151,26 @@ function resourceCard(item) {
 function homePage() {
   const day = new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'long', day: 'numeric' }).format(new Date());
   const fact = facts[Math.floor(Date.now() / 86400000) % facts.length];
-  return `<div class="page-heading"><div><h2>Welcome to TechVerse <span aria-hidden="true">✦</span></h2><p>Your journey into the world of technology starts here.</p></div><span class="date">◷ &nbsp; ${escapeHTML(day)}</span></div>
+  const earnedBadges = badges.filter(badge => badge.earned(progress));
+  const level = xpLevel(progress.points);
+  const courseCount = topics.length;
+  const activityCount = topics.length + 4;
+  const completedActivities = progress.completed.length;
+  const gameNames = { trivia: 'Technology trivia', memory: 'Memory match', coding: 'Coding puzzles' };
+  const recentGames = profile.recentGames.map(id => gameNames[id]).filter(Boolean);
+  return `<div class="page-heading"><div><h2>Welcome back, ${escapeHTML(profile.name)} <span aria-hidden="true">✦</span></h2><p>Your learning journey, all in one place.</p></div><span class="date">◷ &nbsp; ${escapeHTML(day)}</span></div>
+    <section class="personal-dashboard">
+      <div class="card xp-card"><div class="dashboard-profile"><span class="avatar large">${escapeHTML(profile.avatar)}</span><div><span class="tag">Your level</span><h2>Level ${level.level} Explorer</h2><p>${progress.points} total XP · ${level.current} / ${level.next} XP to level ${level.level + 1}</p></div></div><div class="progress-track" role="progressbar" aria-label="Progress to next level" aria-valuenow="${level.current}" aria-valuemin="0" aria-valuemax="${level.next}"><span style="width:${level.percent}%"></span></div><div class="xp-meta"><span>Level ${level.level}</span><span>${level.current}%</span><span>Level ${level.level + 1}</span></div></div>
+      <div class="card stat-card"><span class="stat-symbol">🔥</span><span class="tag">Learning streak</span><strong>${currentStreak(profile)} ${currentStreak(profile) === 1 ? 'day' : 'days'}</strong><p>Keep learning each day to grow your streak.</p></div>
+      <div class="card stat-card"><span class="stat-symbol">◈</span><span class="tag">Completed courses</span><strong>${profile.completedCourses.length} / ${courseCount}</strong><p>Finish a topic course to earn 50 XP.</p><a class="card-link" href="#discover">Explore courses →</a></div>
+      <div class="card stat-card"><span class="stat-symbol">✧</span><span class="tag">Achievements</span><strong>${earnedBadges.length} / ${badges.length}</strong><div class="mini-badges">${earnedBadges.length ? earnedBadges.map(badge => `<span title="${escapeHTML(badge.title)}">${badge.icon}</span>`).join('') : '<span class="muted-mini">Your first badge awaits</span>'}</div><a class="card-link" href="#achievements">View all badges →</a></div>
+    </section>
+    <section class="section dashboard-lists">
+      <div class="card dashboard-list"><div class="section-heading"><div><h2>Saved discoveries</h2><p>Your personal reading list.</p></div></div>${profile.savedDiscoveries.length ? `<div class="compact-list">${profile.savedDiscoveries.map(id => topicById(id)).filter(Boolean).map(topic => `<a href="#${topic.id}" class="compact-item"><span class="list-icon">${topic.icon}</span><span><strong>${escapeHTML(topic.short)}</strong><small>${escapeHTML(topic.category)}</small></span><span class="list-arrow">→</span></a>`).join('')}</div>` : '<div class="empty-inline"><p>Save a discovery to keep it close.</p><a class="card-link" href="#ai">Browse topics →</a></div>'}</div>
+      <div class="card dashboard-list"><div class="section-heading"><div><h2>Recently played</h2><p>Pick up where you left off.</p></div></div>${recentGames.length ? `<div class="compact-list">${recentGames.map(name => `<a href="#games" class="compact-item"><span class="list-icon">♧</span><span><strong>${escapeHTML(name)}</strong><small>Tech Games</small></span><span class="list-arrow">→</span></a>`).join('')}</div>` : '<div class="empty-inline"><p>Your games will show up here.</p><a class="card-link" href="#games">Explore games →</a></div>'}</div>
+      <div class="card dashboard-list"><div class="section-heading"><div><h2>Completed courses</h2><p>Courses you have finished.</p></div></div>${profile.completedCourses.length ? `<div class="compact-list">${profile.completedCourses.map(id => topicById(id)).filter(Boolean).map(topic => `<a href="#${topic.id}" class="compact-item"><span class="list-icon">${topic.icon}</span><span><strong>${escapeHTML(topic.short)}</strong><small>Completed course</small></span><span class="list-arrow">✓</span></a>`).join('')}</div>` : '<div class="empty-inline"><p>Complete a topic course to see it here.</p><a class="card-link" href="#ai">Start learning →</a></div>'}</div>
+      <div class="card dashboard-list personal-progress"><div class="section-heading"><div><h2>Your progress</h2><p>Activities completed across TechVerse.</p></div><a href="#achievements">Details →</a></div><div class="progress-summary"><strong>${completedActivities}</strong><span>activities completed</span><strong>${progress.points}</strong><span>XP earned</span></div><div class="progress-track" role="progressbar" aria-label="Activities completed" aria-valuenow="${Math.min(completedActivities, activityCount)}" aria-valuemin="0" aria-valuemax="${activityCount}"><span style="width:${Math.min(100, Math.round(completedActivities / activityCount * 100))}%"></span></div><small>${Math.min(completedActivities, activityCount)} of ${activityCount} featured activities completed</small></div>
+    </section>
     <section class="hero"><div class="hero-copy"><div class="eyebrow"><span class="dot"></span> Your gateway to tomorrow</div><h1>Explore Technology.<br><span>Discover Tomorrow.</span></h1><p>Big ideas start with curiosity. Dive into the technologies shaping our world, one discovery at a time.</p><button class="button primary" data-action="discover">Start exploring <span>→</span></button></div><div class="hero-art" aria-hidden="true"></div></section>
     <section class="section" id="discover">${sectionHeading('Explore the universe', 'Pick a topic and let your curiosity lead the way.')}<div class="grid four">${[resources[0], resources[4], resources[1], resources[2]].map(resourceCard).join('')}</div></section>
     <section class="section">${sectionHeading('Featured discoveries', 'A little inspiration for your next big idea.', 'Explore future tech', 'future')}<div class="grid three">
@@ -117,7 +180,10 @@ function homePage() {
 }
 
 function topicPage(topic) {
+  const saved = profile.savedDiscoveries.includes(topic.id);
+  const completed = profile.completedCourses.includes(topic.id);
   return `<div class="page-intro"><span class="eyebrow">Explore / ${topic.category}</span><h1>${topic.title}</h1><p>${topic.description}</p></div>
+    <div class="topic-actions">${button(saved ? '♥ Saved discovery' : '♡ Save discovery', `toggle-save:${topic.id}`, 'secondary')}${completed ? '<button class="button secondary" disabled>✓ Course completed</button>' : button('Mark course complete · +50 XP', `complete-course:${topic.id}`)}</div>
     <div class="topic-banner"><span class="tag">The big picture</span><h2>Let’s explore ${topic.short.toLowerCase()}</h2><p>${topic.intro}</p></div>
     ${sectionHeading('The essentials', 'Start with the building blocks.')}
     <div class="lesson-grid">${topic.lessons.map(([title, text], index) => `<article class="card">${cardIcon(['✧','◈','✦'][index], topic.color)}<h3>${title}</h3><p>${text}</p></article>`).join('')}</div>
@@ -232,6 +298,32 @@ app.addEventListener('input', event => {
   if (event.target.id === 'editor') editorCode = event.target.value;
 });
 
+app.addEventListener('submit', event => {
+  if (event.target.id === 'edit-profile-form') {
+    event.preventDefault();
+    const form = new FormData(event.target);
+    userState = updateProfile(userState, profile.id, form.get('name'), form.get('avatar'));
+    profile = activeProfile(userState);
+    saveUserState();
+    renderProfileDialog();
+  }
+  if (event.target.id === 'create-profile-form') {
+    event.preventDefault();
+    const form = new FormData(event.target);
+    const result = createProfile(userState, form.get('name'), form.get('avatar'));
+    if (!result.created) {
+      event.target.querySelector('.form-feedback').textContent = 'Enter a profile name to continue.';
+      return;
+    }
+    userState = result.state;
+    profile = activeProfile(userState);
+    progress = profile.progress;
+    saveUserState();
+    renderProfileDialog();
+    renderView();
+  }
+});
+
 app.addEventListener('click', event => {
   const link = event.target.closest('a[href^="#"]');
   if (link && search && link.getAttribute('href') === `#${route()}`) {
@@ -243,6 +335,26 @@ app.addEventListener('click', event => {
   if (!target) return;
   const [action, value] = target.dataset.action.split(':');
   if (action === 'discover') document.querySelector('#discover')?.scrollIntoView({ behavior: 'smooth' });
+  if (action === 'open-profile') renderProfileDialog();
+  if (action === 'close-profile') document.querySelector('#profile-dialog-root').innerHTML = '';
+  if (action === 'switch-profile') {
+    userState = switchProfile(userState, value);
+    profile = activeProfile(userState);
+    progress = profile.progress;
+    saveUserState();
+    renderProfileDialog();
+    renderView();
+  }
+  if (action === 'toggle-save') {
+    profile = toggleSavedDiscovery(profile, value);
+    saveUserState();
+    renderView();
+  }
+  if (action === 'complete-course' && topicById(value) && !profile.completedCourses.includes(value)) {
+    profile = completeCourse(profile, value).profile;
+    saveUserState();
+    renderView();
+  }
   if (action === 'filter') { category = value; renderView(); }
   if (action === 'start-quiz') {
     quizState = { id: value, index: 0, answers: [] };
@@ -264,6 +376,10 @@ app.addEventListener('click', event => {
     quizState = null;
     memory = value === 'memory' ? newMemory() : null;
     if (value !== 'memory') quizState = { id: `quiz-${value}`, index: 0, answers: [] };
+    if (['trivia', 'memory', 'coding'].includes(value)) {
+      profile = recordPlayedGame(profile, value);
+      saveUserState();
+    }
     renderView();
     document.querySelector('#game-area')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }

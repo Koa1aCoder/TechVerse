@@ -30,7 +30,7 @@ jobs:
       - name: Prepare site files
         run: |
           mkdir site
-          cp index.html styles.css app.js data.js progress.js site/
+          cp index.html styles.css app.js data.js progress.js profiles.js site/
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v4
         with:
