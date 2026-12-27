@@ -1,5 +1,6 @@
 import { topics, trivia, codingQuiz, facts, badges } from './data.js';
 import { normalizeProgress, completeActivity, scoreAnswers } from './progress.js';
+import { academyLanguages, academyDifficulties, academyLessons } from './academy.js';
 import {
   activeProfile, avatarOptions, completeCourse, createProfile, currentStreak, normalizeUserState,
   recordLearningDay, recordPlayedGame, switchProfile, toggleSavedDiscovery, updateProfile, xpLevel
@@ -9,7 +10,7 @@ const app = document.querySelector('#app');
 const storageKey = 'techverse-users-v1';
 const legacyStorageKey = 'techverse-progress-v1';
 const navigation = [
-  ['home', '⌂', 'Dashboard'], ['ai', '✳', 'AI Discovery'], ['coding', '⌨', 'Coding Playground'],
+  ['home', '⌂', 'Dashboard'], ['academy', '⌨', 'Coding Academy'], ['ai', '✳', 'AI Discovery'], ['coding', '⌨', 'Coding Playground'],
   ['robotics', '⌘', 'Robotics Lab'], ['cyber', '◇', 'Cybersecurity'], ['future', '✦', 'Future Tech'],
   ['games', '♧', 'Tech Games'], ['achievements', '★', 'Achievements']
 ];
@@ -42,6 +43,9 @@ let search = '';
 let category = 'All';
 let quizState = null;
 let memory = null;
+let academyLanguage = 'javascript';
+let academyDifficulty = 'Beginner';
+let academyQuizState = null;
 let editorCode = `<!doctype html>
 <html>
 <head>
@@ -72,6 +76,63 @@ function saveActivity(id, points, score) {
   profile = recordLearningDay({ ...profile, progress });
   saveUserState();
   return result.firstTime;
+}
+
+function academyLessonUnlocked(lesson) {
+  const languageLessons = academyLessons.filter(item => item.language === lesson.language);
+  const index = languageLessons.findIndex(item => item.id === lesson.id);
+  if (index <= 0) return true;
+  return progress.academyCompleted.includes(languageLessons[index - 1].id);
+}
+
+function shuffled(values, seed = Date.now()) {
+  const copy = [...values];
+  let state = seed >>> 0;
+  for (let index = copy.length - 1; index > 0; index--) {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    const swap = state % (index + 1);
+    [copy[index], copy[swap]] = [copy[swap], copy[index]];
+  }
+  return copy;
+}
+
+function prepareAcademyQuiz(lesson) {
+  const questions = shuffled(lesson.questions, Date.now()).slice(0, 5).map(question => {
+    const choices = shuffled(question.options, Date.now() + question.q.length);
+    return { ...question, choices, answer: choices.indexOf(question.options[question.answer]) };
+  });
+  return { lessonId: lesson.id, questions, answers: Array(5).fill(null), submitted: false, score: 0 };
+}
+
+function saveAcademyQuiz(lesson, score) {
+  const next = normalizeProgress(progress);
+  const passed = score >= 4;
+  const previous = Number.isFinite(next.academyScores[lesson.id]) ? next.academyScores[lesson.id] : 0;
+  next.academyScores[lesson.id] = Math.max(previous, score);
+  next.academyHistory = [{
+    lessonId: lesson.id,
+    title: lesson.title,
+    language: lesson.language,
+    difficulty: lesson.difficulty,
+    score,
+    passed,
+    date: new Date().toISOString()
+  }, ...next.academyHistory].slice(0, 100);
+  if (passed && !next.academyCompleted.includes(lesson.id)) {
+    next.academyCompleted.push(lesson.id);
+    next.points += 50;
+  }
+  progress = next;
+  profile = recordLearningDay({ ...profile, progress });
+  saveUserState();
+}
+
+function completeAcademyPractice(lesson) {
+  const next = normalizeProgress(progress);
+  if (!next.academyPractices.includes(lesson.id)) next.academyPractices.push(lesson.id);
+  progress = next;
+  profile = recordLearningDay({ ...profile, progress });
+  saveUserState();
 }
 
 function saveUserState() {
@@ -209,6 +270,82 @@ function quizDetails(id) {
   return topic ? { questions: topic.questions, title: `${topic.title} quiz` } : null;
 }
 
+function highlightCode(code) {
+  return escapeHTML(code)
+    .replace(/\b(function|const|let|var|return|async|await|try|catch|for|in|def|class|True|False|None)\b/g, '<span class="code-keyword">$1</span>')
+    .replace(/(&quot;[^&]*?&quot;|&#39;[^&]*?&#39;)/g, '<span class="code-string">$1</span>')
+    .replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="code-number">$1</span>');
+}
+
+function academyPage() {
+  const language = academyLanguages.find(item => item.id === academyLanguage) || academyLanguages[0];
+  const languageLessons = academyLessons.filter(item => item.language === language.id);
+  const completedCount = languageLessons.filter(item => progress.academyCompleted.includes(item.id)).length;
+  const languagePercent = Math.round(completedCount / languageLessons.length * 100);
+  const lesson = languageLessons.find(item => item.difficulty === academyDifficulty) || languageLessons[0];
+  const unlocked = academyLessonUnlocked(lesson);
+  const lessonIndex = languageLessons.findIndex(item => item.id === lesson.id);
+
+  return `<div class="academy-hero"><div><span class="eyebrow">TechVerse Coding Academy</span><h1>Learn by building.</h1><p>Master ${academyLanguages.map(item => item.name).join(', ')} through clear lessons, guided practice, and real quizzes.</p></div><div class="academy-xp"><span>Academy XP</span><strong>${progress.points} ✦</strong></div></div>
+    <section class="language-grid" aria-label="Programming languages">${academyLanguages.map(item => {
+      const lessons = academyLessons.filter(candidate => candidate.language === item.id);
+      const count = lessons.filter(candidate => progress.academyCompleted.includes(candidate.id)).length;
+      return `<button class="language-card ${item.id === language.id ? 'active' : ''}" data-action="academy-language:${item.id}" aria-pressed="${item.id === language.id}">
+        <span class="language-logo ${item.color}">${item.icon}</span><span><strong>${item.name}</strong><small>${count} / ${lessons.length} lessons</small></span><span class="language-progress" role="progressbar" aria-label="${item.name} progress" aria-valuenow="${count}" aria-valuemin="0" aria-valuemax="${lessons.length}"><span style="width:${Math.round(count / lessons.length * 100)}%"></span></span>
+      </button>`;
+    }).join('')}</section>
+    <section class="difficulty-tabs" aria-label="Difficulty">${academyDifficulties.map(difficulty => `<button class="chip ${academyDifficulty === difficulty ? 'active' : ''}" data-action="academy-difficulty:${difficulty}" aria-pressed="${academyDifficulty === difficulty}">${difficulty}</button>`).join('')}</section>
+    <div class="academy-layout">
+      <aside class="lesson-track card" aria-label="${language.name} lessons">
+        <div class="lesson-track-heading"><span>${language.name} track</span><strong>${completedCount}/${languageLessons.length}</strong></div>
+        <div class="progress-track" role="progressbar" aria-label="${language.name} completion" aria-valuenow="${completedCount}" aria-valuemin="0" aria-valuemax="${languageLessons.length}"><span style="width:${languagePercent}%"></span></div>
+        ${languageLessons.map((item, index) => {
+          const complete = progress.academyCompleted.includes(item.id);
+          const canOpen = academyLessonUnlocked(item);
+          return `<button class="lesson-track-item ${lesson.id === item.id ? 'active' : ''} ${complete ? 'complete' : ''}" data-action="${canOpen ? `academy-open:${item.id}` : 'academy-locked'}" ${canOpen ? '' : 'aria-disabled="true"'}>
+            <span class="lesson-step">${complete ? '✓' : index + 1}</span><span><strong>${item.title}</strong><small>${item.difficulty}${canOpen ? '' : ' · Locked'}</small></span>${canOpen ? '<span>›</span>' : '<span>🔒</span>'}
+          </button>`;
+        }).join('')}
+      </aside>
+      <div class="academy-lesson">
+        ${!unlocked ? `<div class="card academy-locked"><span class="stat-symbol">🔒</span><h2>Finish the previous lesson to unlock this track</h2><p>Pass the quiz with at least 4 out of 5 correct.</p></div>` : `
+          <article class="card lesson-content">
+            <div class="lesson-meta"><span class="tag">${language.name}</span><span class="tag">${lesson.difficulty}</span><span>Lesson ${lessonIndex + 1} of ${languageLessons.length}</span></div>
+            <h2>${lesson.title}</h2>
+            <h3>Learning objectives</h3>
+            <ul class="objectives">${lesson.objectives.map(objective => `<li>${escapeHTML(objective)}</li>`).join('')}</ul>
+            <h3>Explanation</h3><p>${lesson.explanation}</p>
+            <h3>Code example</h3><pre class="code-example"><code>${highlightCode(lesson.example)}</code></pre>
+          </article>
+          <article class="card guided-practice">
+            <span class="tag">Guided practice</span><h3>Try it yourself</h3><p>${lesson.practice}</p>
+            <label for="academy-practice">Write your code or a short code description</label>
+            <textarea id="academy-practice" spellcheck="false" placeholder="Type your solution here..."></textarea>
+            <button class="button secondary" data-action="academy-practice:${lesson.id}">Check practice</button>
+            <p class="feedback" id="academy-practice-feedback" role="status">${progress.academyPractices.includes(lesson.id) ? 'Practice complete.' : 'Complete the activity to mark this practice done.'}</p>
+          </article>
+          ${academyQuizMarkup(lesson)}
+        `}
+      </div>
+    </div>`;
+}
+
+function academyQuizMarkup(lesson) {
+  if (!academyQuizState || academyQuizState.lessonId !== lesson.id) {
+    const best = progress.academyScores[lesson.id];
+    return `<article class="card academy-quiz-intro"><span class="tag">Five-question quiz</span><h3>Knowledge check</h3><p>Answer 4 of 5 questions correctly to pass and unlock the next lesson.</p>${Number.isFinite(best) ? `<p class="best-score">Best score: ${best}/5</p>` : ''}${button('Start quiz →', `academy-start:${lesson.id}`)}</article>`;
+  }
+  const state = academyQuizState;
+  if (!state.submitted) {
+    return `<article class="card academy-quiz"><div class="quiz-header"><span>${lesson.title} quiz</span><span>5 questions</span></div><form id="academy-quiz-form">${state.questions.map((question, questionIndex) => `<fieldset class="academy-question"><legend>${questionIndex + 1}. ${escapeHTML(question.q)}</legend><div class="options">${question.choices.map((choice, choiceIndex) => `<label class="academy-choice"><input type="radio" name="academy-q-${questionIndex}" value="${choiceIndex}" ${state.answers[questionIndex] === choiceIndex ? 'checked' : ''}><span>${escapeHTML(choice)}</span></label>`).join('')}</div></fieldset>`).join('')}<button class="button primary" type="submit">Submit 5 answers</button></form></article>`;
+  }
+  const passed = state.score >= 4;
+  return `<article class="card academy-quiz-results"><span class="tag">${passed ? 'Lesson passed' : 'Keep practicing'}</span><h2>Score: ${state.score}/5</h2><p>${passed ? 'Excellent work. You passed and earned 50 XP.' : 'You need 4/5 to pass. Review the answers below, then retry.'}</p><div class="review-list">${state.questions.map((question, index) => {
+    const correct = state.answers[index] === question.answer;
+    return `<div class="review-item ${correct ? 'correct' : 'incorrect'}"><strong>${index + 1}. ${escapeHTML(question.q)}</strong><p><b>${correct ? 'Correct' : 'Incorrect'}:</b> ${escapeHTML(question.explanation)}</p></div>`;
+  }).join('')}</div><button class="button secondary" data-action="academy-start:${lesson.id}">Retry with a different mix</button></article>`;
+}
+
 function codingPage() {
   return `<div class="page-intro"><span class="eyebrow">Learn by creating</span><h1>Coding Playground</h1><p>Learn the building blocks of the web, then experiment with your own code.</p></div>
     <div class="lesson-grid">
@@ -246,10 +383,12 @@ function gameMarkup() {
 
 function achievementsPage() {
   const earned = badges.filter(badge => badge.earned(progress)).length;
+  const academyHistory = progress.academyHistory || [];
   return `<div class="page-intro"><span class="eyebrow">Your journey</span><h1>Achievements</h1><p>Every discovery counts. Your progress is saved on this device.</p></div>
     <div class="grid three"><div class="card"><span class="tag">Total points</span><h2>${progress.points} <span aria-hidden="true">✦</span></h2><p>Earn points by completing activities.</p></div><div class="card"><span class="tag">Activities completed</span><h2>${progress.completed.length}</h2><p>Keep exploring to grow your skills.</p></div><div class="card"><span class="tag">Badges unlocked</span><h2>${earned} / ${badges.length}</h2><p>Celebrate every milestone.</p></div></div>
     <section class="section">${sectionHeading('Your badges', 'Unlock these by learning and playing.')}<div class="grid three">${badges.map(badge => `<div class="card badge ${badge.earned(progress) ? '' : 'locked'}">${cardIcon(badge.icon, badge.earned(progress) ? 'gold' : '')}<div><h3>${badge.title} ${badge.earned(progress) ? '✓' : ''}</h3><p>${badge.description}</p></div></div>`).join('')}</div></section>
-    <section class="section">${sectionHeading('Completed activities', 'Your discoveries, all in one place.')}<div class="card">${progress.completed.length ? progress.completed.map(id => `<p>✓ &nbsp; ${escapeHTML(activityName(id))}${Number.isFinite(progress.bestScores[id]) ? ` · Best score: ${progress.bestScores[id]}` : ''}</p>`).join('') : '<div class="empty"><h3>Your journey starts here</h3><p>Complete a quiz, game, or coding challenge to see it here.</p><a class="button primary" href="#games">Find a challenge →</a></div>'}</div></section>`;
+    <section class="section">${sectionHeading('Completed activities', 'Your discoveries, all in one place.')}<div class="card">${progress.completed.length ? progress.completed.map(id => `<p>✓ &nbsp; ${escapeHTML(activityName(id))}${Number.isFinite(progress.bestScores[id]) ? ` · Best score: ${progress.bestScores[id]}` : ''}</p>`).join('') : '<div class="empty"><h3>Your journey starts here</h3><p>Complete a quiz, game, or coding challenge to see it here.</p><a class="button primary" href="#games">Find a challenge →</a></div>'}</div></section>
+    <section class="section">${sectionHeading('Coding Academy history', 'Scores and lesson attempts saved to this profile.')}<div class="card">${academyHistory.length ? academyHistory.map(item => `<p>${item.passed ? '✓' : '↻'} &nbsp; ${escapeHTML(item.title)} · ${item.score}/5${item.passed ? ' · Passed' : ' · Review needed'} <small>${escapeHTML(new Date(item.date).toLocaleDateString())}</small></p>`).join('') : '<div class="empty"><h3>No academy attempts yet</h3><p>Start a Coding Academy quiz to build your learning history.</p><a class="button primary" href="#academy">Open Coding Academy →</a></div>'}</div></section>`;
 }
 
 function activityName(id) {
@@ -272,7 +411,7 @@ function renderView() {
   });
   const view = document.querySelector('#view');
   const topic = topicById(current);
-  view.innerHTML = search ? searchPage() : current === 'home' ? homePage() : topic ? topicPage(topic) : current === 'coding' ? codingPage() : current === 'games' ? gamesPage() : achievementsPage();
+  view.innerHTML = search ? searchPage() : current === 'home' ? homePage() : current === 'academy' ? academyPage() : topic ? topicPage(topic) : current === 'coding' ? codingPage() : current === 'games' ? gamesPage() : achievementsPage();
   if (!search && current === 'coding') runPreview();
 }
 
@@ -299,6 +438,29 @@ app.addEventListener('input', event => {
 });
 
 app.addEventListener('submit', event => {
+  if (event.target.id === 'academy-quiz-form') {
+    event.preventDefault();
+    const form = new FormData(event.target);
+    if (!academyQuizState) return;
+    academyQuizState.answers = academyQuizState.questions.map((question, index) => {
+      const answer = form.get(`academy-q-${index}`);
+      return answer === null ? null : Number(answer);
+    });
+    if (academyQuizState.answers.includes(null)) {
+      const feedback = document.createElement('p');
+      feedback.className = 'feedback';
+      feedback.setAttribute('role', 'alert');
+      feedback.textContent = 'Answer all five questions before submitting.';
+      event.target.querySelector('[type="submit"]').before(feedback);
+      return;
+    }
+    academyQuizState.score = academyQuizState.questions.reduce((score, question, index) =>
+      score + (academyQuizState.answers[index] === question.answer ? 1 : 0), 0);
+    academyQuizState.submitted = true;
+    const lesson = academyLessons.find(item => item.id === academyQuizState.lessonId);
+    if (lesson) saveAcademyQuiz(lesson, academyQuizState.score);
+    renderView();
+  }
   if (event.target.id === 'edit-profile-form') {
     event.preventDefault();
     const form = new FormData(event.target);
@@ -349,6 +511,49 @@ app.addEventListener('click', event => {
     profile = toggleSavedDiscovery(profile, value);
     saveUserState();
     renderView();
+  }
+  if (action === 'academy-language') {
+    academyLanguage = value;
+    academyDifficulty = 'Beginner';
+    academyQuizState = null;
+    renderView();
+  }
+  if (action === 'academy-difficulty') {
+    academyDifficulty = value;
+    academyQuizState = null;
+    renderView();
+  }
+  if (action === 'academy-open') {
+    const lesson = academyLessons.find(item => item.id === value);
+    if (lesson) {
+      academyLanguage = lesson.language;
+      academyDifficulty = lesson.difficulty;
+      academyQuizState = null;
+      renderView();
+    }
+  }
+  if (action === 'academy-locked') {
+    const feedback = document.querySelector('#view');
+    feedback?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  if (action === 'academy-start') {
+    const lesson = academyLessons.find(item => item.id === value);
+    if (lesson && academyLessonUnlocked(lesson)) academyQuizState = prepareAcademyQuiz(lesson);
+    renderView();
+  }
+  if (action === 'academy-practice') {
+    const lesson = academyLessons.find(item => item.id === value);
+    const input = document.querySelector('#academy-practice');
+    const feedback = document.querySelector('#academy-practice-feedback');
+    if (!lesson || !input || !feedback) return;
+    const text = input.value.toLowerCase();
+    const missing = lesson.keywords.filter(keyword => !text.includes(keyword.toLowerCase()));
+    if (missing.length === 0 && text.trim().length > 0) {
+      completeAcademyPractice(lesson);
+      feedback.textContent = 'Practice complete. Great work!';
+    } else {
+      feedback.textContent = `Try again. Include: ${missing.slice(0, 3).join(', ')}.`;
+    }
   }
   if (action === 'complete-course' && topicById(value) && !profile.completedCourses.includes(value)) {
     profile = completeCourse(profile, value).profile;
@@ -430,6 +635,7 @@ window.addEventListener('hashchange', () => {
   category = 'All';
   quizState = null;
   memory = null;
+  academyQuizState = null;
   const input = document.querySelector('#search');
   if (input) input.value = '';
   renderView();

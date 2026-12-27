@@ -1,11 +1,25 @@
-export const emptyProgress = () => ({ points: 0, completed: [], bestScores: {} });
+export const emptyProgress = () => ({
+  points: 0,
+  completed: [],
+  bestScores: {},
+  academyCompleted: [],
+  academyScores: {},
+  academyHistory: [],
+  academyPractices: []
+});
 
 export function normalizeProgress(value) {
   if (!value || typeof value !== 'object') return emptyProgress();
   return {
     points: Number.isSafeInteger(value.points) && value.points >= 0 ? value.points : 0,
     completed: Array.isArray(value.completed) ? [...new Set(value.completed.filter(item => typeof item === 'string'))] : [],
-    bestScores: value.bestScores && typeof value.bestScores === 'object' && !Array.isArray(value.bestScores) ? value.bestScores : {}
+    bestScores: value.bestScores && typeof value.bestScores === 'object' && !Array.isArray(value.bestScores) ? value.bestScores : {},
+    academyCompleted: Array.isArray(value.academyCompleted) ? [...new Set(value.academyCompleted.filter(item => typeof item === 'string'))] : [],
+    academyScores: value.academyScores && typeof value.academyScores === 'object' && !Array.isArray(value.academyScores) ? value.academyScores : {},
+    academyHistory: Array.isArray(value.academyHistory)
+      ? value.academyHistory.filter(item => item && typeof item === 'object').slice(0, 100)
+      : [],
+    academyPractices: Array.isArray(value.academyPractices) ? [...new Set(value.academyPractices.filter(item => typeof item === 'string'))] : []
   };
 }
 
