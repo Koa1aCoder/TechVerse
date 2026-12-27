@@ -1,3 +1,5 @@
+import { academyLanguages, academyLessons } from './academy.js';
+
 export const topics = [
   {
     id: 'ai', title: 'AI Discovery', short: 'Artificial Intelligence', icon: '✳', color: 'purple', category: 'AI',
@@ -90,5 +92,13 @@ export const badges = [
   { id: 'scholar', icon: '◈', title: 'Knowledge Seeker', description: 'Complete all four discovery quizzes.', earned: p => topics.every(t => p.completed.includes(`quiz-${t.id}`)) },
   { id: 'gamer', icon: '⚡', title: 'Game On', description: 'Complete the memory game.', earned: p => p.completed.includes('memory') },
   { id: 'coder', icon: '⌘', title: 'Code Creator', description: 'Complete the coding playground challenge.', earned: p => p.completed.includes('coding-challenge') },
-  { id: 'star', icon: '★', title: 'Rising Star', description: 'Earn 200 points.', earned: p => p.points >= 200 }
+  { id: 'star', icon: '★', title: 'Rising Star', description: 'Earn 200 points.', earned: p => p.points >= 200 },
+  { id: 'academy-first', icon: '✦', title: 'Academy Explorer', description: 'Pass your first Coding Academy lesson.', earned: p => (p.academyCompleted || []).length > 0 },
+  ...academyLanguages.map(language => ({
+    id: `academy-${language.id}`,
+    icon: '⌨',
+    title: `${language.name} Graduate`,
+    description: `Pass all ${language.name} lessons.`,
+    earned: p => academyLessons.filter(lesson => lesson.language === language.id).every(lesson => (p.academyCompleted || []).includes(lesson.id))
+  }))
 ];

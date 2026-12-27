@@ -7,6 +7,60 @@ export const academyLanguages = [
 
 export const academyDifficulties = ['Beginner', 'Intermediate', 'Medium', 'Hard'];
 
+export function searchAcademyLessons(query = '', difficulty = 'All') {
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  return academyLessons.filter(item => {
+    const language = academyLanguages.find(candidate => candidate.id === item.language);
+    const text = [item.title, item.difficulty, language?.name, item.explanation, ...item.objectives, ...item.keywords].join(' ').toLowerCase();
+    return (difficulty === 'All' || item.difficulty === difficulty) && terms.every(term => text.includes(term));
+  });
+}
+
+function shuffle(items, random) {
+  const result = [...items];
+  for (let i = result.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [result[i], result[j]] = [result[j], result[i]];
+  }
+  return result;
+}
+
+export function createAcademyQuiz(lesson, previousQuestions = [], random = Math.random) {
+  if (lesson.questions.length < 6) throw new Error('Academy quizzes require at least six questions.');
+  const pool = shuffle(lesson.questions, random);
+  const selected = pool.slice(0, 5);
+  if (selected.every(question => previousQuestions.includes(question.q))) {
+    selected[4] = pool.find(question => !previousQuestions.includes(question.q));
+  }
+  return selected.map(question => {
+    const choices = shuffle(question.options, random);
+    return { ...question, choices, answer: choices.indexOf(question.options[question.answer]) };
+  });
+}
+
+export function highlightAcademyCode(code, language) {
+  const escape = text => text.replace(/[&<>"']/g, char => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  })[char]);
+  const tokens = language === 'html'
+    ? /<!--[\s\S]*?-->|<\/?[a-zA-Z][^>]*>|<!doctype[^>]*>/gi
+    : language === 'css'
+      ? /\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#[0-9a-fA-F]+\b|\b\d+(?:\.\d+)?\b|[a-z-]+(?=\s*:)/g
+      : /\/\*[\s\S]*?\*\/|\/\/[^\n]*|#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b(?:function|const|let|var|return|async|await|try|catch|for|in|def|class|if|except|True|False|None)\b|\b\d+(?:\.\d+)?\b/g;
+  let output = '';
+  let end = 0;
+  for (const match of code.matchAll(tokens)) {
+    output += escape(code.slice(end, match.index));
+    const token = match[0];
+    const kind = language === 'html' ? 'keyword'
+      : /^["'`]/.test(token) ? 'string'
+        : /^\d/.test(token) ? 'number' : 'keyword';
+    output += `<span class="code-${kind}">${escape(token)}</span>`;
+    end = match.index + token.length;
+  }
+  return output + escape(code.slice(end));
+}
+
 const lesson = (id, language, difficulty, title, objectives, explanation, example, practice, keywords, questions) => ({
   id, language, difficulty, title, objectives, explanation, example, practice, keywords, questions
 });
@@ -16,7 +70,7 @@ export const academyLessons = [
     ['Recognize JavaScript values', 'Declare variables with const and let', 'Use console.log for output'],
     'JavaScript stores information in variables. Use const for values that should not be reassigned and let for values that may change.',
     'const language = "JavaScript";\nlet score = 0;\nconsole.log(language);\nscore = 10;',
-    'Create a variable named learner, set it to your name, and print it.',
+    'Create a constant named learner, set it to your name, and print it.',
     ['const', 'learner', 'console.log'],
     [
       { q: 'Which keyword declares a variable that can be reassigned?', options: ['let', 'const only', 'class', 'static'], answer: 0, explanation: 'let declares a block-scoped variable whose value can be reassigned.' },
@@ -65,7 +119,7 @@ export const academyLessons = [
       { q: 'What does async declare?', options: ['A function that returns a Promise', 'A loop', 'A CSS block', 'A synchronous variable'], answer: 0, explanation: 'An async function wraps its return value in a Promise.' },
       { q: 'What handles a rejected Promise in async code?', options: ['try/catch', 'HTML', 'color', 'margin'], answer: 0, explanation: 'try/catch can handle errors from awaited operations.' },
       { q: 'What does fetch commonly return?', options: ['A Promise', 'A stylesheet', 'A string immediately', 'An image object only'], answer: 0, explanation: 'fetch starts a network request and returns a Promise.' },
-      { q: 'What does await response.json() return after parsing?', options: ['A promise resolving to data', 'A CSS rule', 'A file path', 'An HTTP status only'], answer: 0, explanation: 'response.json() returns a Promise that resolves to parsed JavaScript data.' },
+      { q: 'What does await response.json() evaluate to after parsing?', options: ['The parsed data', 'A CSS rule', 'A file path', 'An HTTP status only'], answer: 0, explanation: 'response.json() returns a Promise; await gives its resolved parsed value.' },
       { q: 'Why should network errors be handled?', options: ['Requests can fail', 'Promises never fail', 'JavaScript disables errors', 'CSS requires it'], answer: 0, explanation: 'Network requests may fail because of connectivity or server errors.' }
     ]),
 

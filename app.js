@@ -1,9 +1,11 @@
 import { topics, trivia, codingQuiz, facts, badges } from './data.js';
-import { normalizeProgress, completeActivity, scoreAnswers } from './progress.js';
-import { academyLanguages, academyDifficulties, academyLessons } from './academy.js';
+import { normalizeProgress, completeActivity, scoreAnswers, recordAcademyAttempt } from './progress.js';
+import { academyLanguages, academyDifficulties, academyLessons, createAcademyQuiz, highlightAcademyCode, searchAcademyLessons } from './academy.js';
+import { renderWelcomeCenter, timeGreeting } from './welcome.js';
+import { readProfilePicture } from './profile-picture.js';
 import {
-  activeProfile, avatarOptions, completeCourse, createProfile, currentStreak, normalizeUserState,
-  recordLearningDay, recordPlayedGame, switchProfile, toggleSavedDiscovery, updateProfile, xpLevel
+  activeProfile, addNotice, avatarOptions, completeCourse, createProfile, currentStreak, isGitHubUrl, isValidTimeZone, normalizeUserState,
+  queueDailyReminders, recordLearningDay, recordPlayedGame, switchProfile, timeInZone, timeZoneOptions, toggleSavedDiscovery, updateProfile, xpLevel
 } from './profiles.js';
 
 const app = document.querySelector('#app');
@@ -12,7 +14,7 @@ const legacyStorageKey = 'techverse-progress-v1';
 const navigation = [
   ['home', '⌂', 'Dashboard'], ['academy', '⌨', 'Coding Academy'], ['ai', '✳', 'AI Discovery'], ['coding', '⌨', 'Coding Playground'],
   ['robotics', '⌘', 'Robotics Lab'], ['cyber', '◇', 'Cybersecurity'], ['future', '✦', 'Future Tech'],
-  ['games', '♧', 'Tech Games'], ['achievements', '★', 'Achievements']
+  ['games', '♧', 'Tech Games'], ['achievements', '★', 'Achievements'], ['settings', '⚙', 'Settings'], ['account', '👤', 'Account']
 ];
 const resources = [
   ...topics.map(t => ({ id: t.id, title: t.short, category: t.category, icon: t.icon, color: t.color, description: t.description })),
@@ -32,6 +34,9 @@ try {
     if (savedProgress) {
       profile = { ...profile, progress: normalizeProgress(JSON.parse(savedProgress)) };
       userState.profiles[0] = profile;
+    } else {
+      profile = { ...profile, createdAt: new Date().toISOString() };
+      userState.profiles[0] = profile;
     }
   }
   profile = activeProfile(userState);
@@ -45,7 +50,16 @@ let quizState = null;
 let memory = null;
 let academyLanguage = 'javascript';
 let academyDifficulty = 'Beginner';
+let academySearch = '';
+let academySearchDifficulty = 'All';
 let academyQuizState = null;
+let lastAcademyQuestions = {};
+let editingProjectId = null;
+let certificateLanguage = null;
+let welcomeMessage = '';
+let welcomeError = false;
+let focusPortfolio = false;
+let controlMessage = '';
 let editorCode = `<!doctype html>
 <html>
 <head>
@@ -62,6 +76,7 @@ let editorCode = `<!doctype html>
 </html>`;
 
 const escapeHTML = value => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+const avatarContent = item => item.picture ? `<img src="${escapeHTML(item.picture)}" alt="">` : escapeHTML(item.avatar);
 const route = () => {
   const id = location.hash.slice(1) || 'home';
   return navigation.some(item => item[0] === id) ? id : 'home';
@@ -71,11 +86,31 @@ const cardIcon = (icon, color = '') => `<div class="card-icon ${color}" aria-hid
 const button = (label, action, style = 'primary') => `<button class="button ${style}" data-action="${action}">${label}</button>`;
 
 function saveActivity(id, points, score) {
+  const previous = progress;
   const result = completeActivity(progress, id, points, score);
   progress = result.progress;
   profile = recordLearningDay({ ...profile, progress });
+  profile = notifyAchievements(profile, previous);
+  if (Number.isFinite(score)) {
+    profile = addNotice(profile, 'learningAlerts', `Completed ${quizDetails(id)?.title || 'a quiz'} with a score of ${score}.`);
+  }
   saveUserState();
   return result.firstTime;
+}
+
+function notifyAchievements(current, previousProgress) {
+  return badges.filter(badge => !badge.earned(previousProgress) && badge.earned(current.progress))
+    .reduce((next, badge) => addNotice(next, 'achievements', `Achievement unlocked: ${badge.title}.`), current);
+}
+
+function refreshReminders() {
+  if (storageWarning) return;
+  const next = queueDailyReminders(profile);
+  if (next.reminderDays.dailyReminders !== profile.reminderDays.dailyReminders ||
+      next.reminderDays.challengeReminders !== profile.reminderDays.challengeReminders) {
+    profile = next;
+    saveUserState();
+  }
 }
 
 function academyLessonUnlocked(lesson) {
@@ -85,54 +120,22 @@ function academyLessonUnlocked(lesson) {
   return progress.academyCompleted.includes(languageLessons[index - 1].id);
 }
 
-function shuffled(values, seed = Date.now()) {
-  const copy = [...values];
-  let state = seed >>> 0;
-  for (let index = copy.length - 1; index > 0; index--) {
-    state = (state * 1664525 + 1013904223) >>> 0;
-    const swap = state % (index + 1);
-    [copy[index], copy[swap]] = [copy[swap], copy[index]];
-  }
-  return copy;
-}
-
 function prepareAcademyQuiz(lesson) {
-  const questions = shuffled(lesson.questions, Date.now()).slice(0, 5).map(question => {
-    const choices = shuffled(question.options, Date.now() + question.q.length);
-    return { ...question, choices, answer: choices.indexOf(question.options[question.answer]) };
-  });
+  const lastAttempt = progress.academyHistory.find(item => item.lessonId === lesson.id && Array.isArray(item.questionIds));
+  const questions = createAcademyQuiz(lesson, lastAcademyQuestions[lesson.id] || lastAttempt?.questionIds || []);
+  lastAcademyQuestions[lesson.id] = questions.map(question => question.q);
   return { lessonId: lesson.id, questions, answers: Array(5).fill(null), submitted: false, score: 0 };
 }
 
-function saveAcademyQuiz(lesson, score) {
-  const next = normalizeProgress(progress);
-  const passed = score >= 4;
-  const previous = Number.isFinite(next.academyScores[lesson.id]) ? next.academyScores[lesson.id] : 0;
-  next.academyScores[lesson.id] = Math.max(previous, score);
-  next.academyHistory = [{
-    lessonId: lesson.id,
-    title: lesson.title,
-    language: lesson.language,
-    difficulty: lesson.difficulty,
-    score,
-    passed,
-    date: new Date().toISOString()
-  }, ...next.academyHistory].slice(0, 100);
-  if (passed && !next.academyCompleted.includes(lesson.id)) {
-    next.academyCompleted.push(lesson.id);
-    next.points += 50;
-  }
-  progress = next;
-  profile = recordLearningDay({ ...profile, progress });
+function saveAcademyQuiz(lesson, score, questions) {
+  const previous = progress;
+  const result = recordAcademyAttempt(progress, lesson, score, questions.map(question => question.q));
+  progress = result.progress;
+  profile = recordLearningDay({ ...profile, progress, lastAcademyPassAt: score >= 4 ? progress.academyHistory[0].date : profile.lastAcademyPassAt });
+  profile = notifyAchievements(profile, previous);
+  profile = addNotice(profile, 'learningAlerts', `${lesson.title}: ${score}/5. ${score >= 4 ? 'Lesson passed!' : 'Review and try again.'}`);
   saveUserState();
-}
-
-function completeAcademyPractice(lesson) {
-  const next = normalizeProgress(progress);
-  if (!next.academyPractices.includes(lesson.id)) next.academyPractices.push(lesson.id);
-  progress = next;
-  profile = recordLearningDay({ ...profile, progress });
-  saveUserState();
+  return result.firstPass;
 }
 
 function saveUserState() {
@@ -144,22 +147,51 @@ function saveUserState() {
   progress = profile.progress;
   try {
     localStorage.setItem(storageKey, JSON.stringify(userState));
+    storageWarning = '';
   } catch {
     storageWarning = 'Profiles could not be saved in this browser. You can still explore and play.';
   }
   updateChrome();
+  applyPreferences();
+  return !storageWarning;
+}
+
+function applyPreferences(settings = profile.settings) {
+  const body = document.body;
+  const dark = settings.appearance === 'dark' || (settings.appearance === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  body.dataset.theme = settings.appearance === 'colorful' ? 'colorful' : settings.appearance === 'light' || (settings.appearance === 'system' && !dark) ? 'light' : 'dark';
+  body.dataset.color = settings.themeColor;
+  body.dataset.fontSize = settings.fontSize;
+  body.dataset.layout = settings.dashboardLayout;
+  body.classList.toggle('reduced-motion', !settings.animations || settings.accessibility.reducedMotion);
+  body.classList.toggle('high-contrast', settings.accessibility.highContrast);
+  body.classList.toggle('screen-reader-support', settings.accessibility.screenReader);
 }
 
 function updateChrome() {
   document.querySelectorAll('[data-points]').forEach(node => { node.textContent = progress.points; });
   document.querySelectorAll('[data-profile-name]').forEach(node => { node.textContent = profile.name; });
-  document.querySelectorAll('[data-profile-avatar]').forEach(node => { node.textContent = profile.avatar; });
+  document.querySelectorAll('[data-profile-avatar]').forEach(node => { node.innerHTML = avatarContent(profile); });
   document.querySelectorAll('[data-profile-level]').forEach(node => { node.textContent = xpLevel(progress.points).level; });
+  document.querySelectorAll('[data-notification-count]').forEach(node => { node.textContent = profile.notices.length; });
+  updateClock();
   const notice = document.querySelector('#storage-notice');
   if (notice) {
     notice.textContent = storageWarning;
     notice.hidden = !storageWarning;
   }
+}
+
+function updateClock() {
+  const date = new Date();
+  const clock = document.querySelector('[data-world-clock]');
+  if (clock) {
+    clock.textContent = timeInZone(date, profile.settings.timeZone).text;
+    clock.dateTime = date.toISOString();
+    clock.title = profile.settings.timeZone === 'system' ? `Device time zone: ${Intl.DateTimeFormat().resolvedOptions().timeZone}` : profile.settings.timeZone;
+  }
+  const greeting = document.querySelector('[data-time-greeting]');
+  if (greeting) greeting.textContent = `${timeGreeting(date, profile.settings.timeZone)}, ${profile.name}.`;
 }
 
 function renderProfileDialog() {
@@ -168,8 +200,8 @@ function renderProfileDialog() {
   root.innerHTML = `<div class="dialog-backdrop"><section class="profile-dialog" role="dialog" aria-modal="true" aria-labelledby="profile-title">
     <div class="dialog-heading"><div><span class="eyebrow">Your account on this device</span><h2 id="profile-title">Profiles</h2></div><button class="icon-button" data-action="close-profile" aria-label="Close profiles">×</button></div>
     <p class="dialog-note">Each profile keeps its own XP, streak, courses, and saved discoveries in this browser.</p>
-    <div class="profile-list">${userState.profiles.map(item => `<div class="profile-row"><span class="avatar">${escapeHTML(item.avatar)}</span><span class="profile-row-name"><strong>${escapeHTML(item.name)}</strong><small>Level ${xpLevel(item.progress.points).level} · ${item.progress.points} XP</small></span>${item.id === profile.id ? '<span class="current-profile">Current</span>' : `<button class="button secondary compact-button" data-action="switch-profile:${escapeHTML(item.id)}">Switch</button>`}</div>`).join('')}</div>
-    <form id="edit-profile-form" class="profile-form"><h3>Edit current profile</h3><label for="profile-name">Display name</label><input id="profile-name" name="name" maxlength="32" required value="${escapeHTML(profile.name)}"><label for="profile-avatar">Avatar</label><select id="profile-avatar" name="avatar">${avatarOptions.map(avatar => `<option value="${escapeHTML(avatar)}" ${profile.avatar === avatar ? 'selected' : ''}>${escapeHTML(avatar)}</option>`).join('')}</select><button class="button primary" type="submit">Save profile</button></form>
+    <div class="profile-list">${userState.profiles.map(item => `<div class="profile-row"><span class="avatar">${avatarContent(item)}</span><span class="profile-row-name"><strong>${escapeHTML(item.name)}</strong><small>Level ${xpLevel(item.progress.points).level} · ${item.progress.points} XP</small></span>${item.id === profile.id ? '<span class="current-profile">Current</span>' : `<button class="button secondary compact-button" data-action="switch-profile:${escapeHTML(item.id)}">Switch</button>`}</div>`).join('')}</div>
+    <form id="edit-profile-form" class="profile-form"><h3>Edit current profile</h3><label for="profile-name">Display name</label><input id="profile-name" name="name" maxlength="32" required value="${escapeHTML(profile.name)}"><label for="profile-avatar">Fallback avatar (shown without a picture)</label><select id="profile-avatar" name="avatar">${avatarOptions.map(avatar => `<option value="${escapeHTML(avatar)}" ${profile.avatar === avatar ? 'selected' : ''}>${escapeHTML(avatar)}</option>`).join('')}</select><button class="button primary" type="submit">Save profile</button></form>
     <form id="create-profile-form" class="profile-form"><h3>Add another profile</h3><label for="new-profile-name">Display name</label><input id="new-profile-name" name="name" maxlength="32" required placeholder="e.g. Alex"><label for="new-profile-avatar">Choose an avatar</label><select id="new-profile-avatar" name="avatar">${avatarOptions.map(avatar => `<option value="${escapeHTML(avatar)}">${escapeHTML(avatar)}</option>`).join('')}</select><button class="button secondary" type="submit">Create profile</button><p class="form-feedback" role="status"></p></form>
   </section></div>`;
   root.querySelector('#profile-name')?.focus();
@@ -185,7 +217,7 @@ function renderShell() {
     </aside>
     <main class="main">
       <header class="topbar"><div class="top-welcome"><strong>Your universe awaits.</strong>Keep exploring, keep growing.</div>
-        <div class="top-actions"><label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Search anything..." aria-label="Search TechVerse"></label><div class="points"><b>✦</b><span data-points>${progress.points}</span> XP · Lv <span data-profile-level>${xpLevel(progress.points).level}</span></div><button class="avatar profile-trigger" data-action="open-profile" aria-label="Manage profiles"><span data-profile-avatar>${escapeHTML(profile.avatar)}</span></button></div>
+        <div class="top-actions"><time class="world-clock" data-world-clock aria-label="Current time"></time><label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Search anything..." aria-label="Search TechVerse"></label><a class="notification-link" href="#settings" aria-label="Open notification settings">🔔 <span data-notification-count>${profile.notices.length}</span></a><div class="points"><b>✦</b><span data-points>${progress.points}</span> XP · Lv <span data-profile-level>${xpLevel(progress.points).level}</span></div><button class="avatar profile-trigger" data-action="open-profile" aria-label="Manage profiles"><span data-profile-avatar>${escapeHTML(profile.avatar)}</span></button></div>
       </header>
       <div class="content"><div id="storage-notice" class="notice" role="status" hidden></div><div id="view"></div>
         <footer class="footer"><span>© ${new Date().getFullYear()} TechVerse. Made for curious minds.</span><span>Explore technology. Discover tomorrow. ✦</span></footer>
@@ -219,11 +251,12 @@ function homePage() {
   const completedActivities = progress.completed.length;
   const gameNames = { trivia: 'Technology trivia', memory: 'Memory match', coding: 'Coding puzzles' };
   const recentGames = profile.recentGames.map(id => gameNames[id]).filter(Boolean);
-  return `<div class="page-heading"><div><h2>Welcome back, ${escapeHTML(profile.name)} <span aria-hidden="true">✦</span></h2><p>Your learning journey, all in one place.</p></div><span class="date">◷ &nbsp; ${escapeHTML(day)}</span></div>
+  return `${renderWelcomeCenter({ profile, escapeHTML, avatarContent, message: welcomeMessage, error: welcomeError })}
+    <div class="page-heading"><div><h2>Your learning journey <span aria-hidden="true">✦</span></h2><p>All your progress, in one place.</p></div><span class="date">◷ &nbsp; ${escapeHTML(day)}</span></div>
     <section class="personal-dashboard">
-      <div class="card xp-card"><div class="dashboard-profile"><span class="avatar large">${escapeHTML(profile.avatar)}</span><div><span class="tag">Your level</span><h2>Level ${level.level} Explorer</h2><p>${progress.points} total XP · ${level.current} / ${level.next} XP to level ${level.level + 1}</p></div></div><div class="progress-track" role="progressbar" aria-label="Progress to next level" aria-valuenow="${level.current}" aria-valuemin="0" aria-valuemax="${level.next}"><span style="width:${level.percent}%"></span></div><div class="xp-meta"><span>Level ${level.level}</span><span>${level.current}%</span><span>Level ${level.level + 1}</span></div></div>
+      <div class="card xp-card"><div class="dashboard-profile"><span class="avatar large">${avatarContent(profile)}</span><div><span class="tag">Your level</span><h2>Level ${level.level} Explorer</h2><p>${progress.points} total XP · ${level.current} / ${level.next} XP to level ${level.level + 1}</p></div></div><div class="progress-track" role="progressbar" aria-label="Progress to next level" aria-valuenow="${level.current}" aria-valuemin="0" aria-valuemax="${level.next}"><span style="width:${level.percent}%"></span></div><div class="xp-meta"><span>Level ${level.level}</span><span>${level.current}%</span><span>Level ${level.level + 1}</span></div></div>
       <div class="card stat-card"><span class="stat-symbol">🔥</span><span class="tag">Learning streak</span><strong>${currentStreak(profile)} ${currentStreak(profile) === 1 ? 'day' : 'days'}</strong><p>Keep learning each day to grow your streak.</p></div>
-      <div class="card stat-card"><span class="stat-symbol">◈</span><span class="tag">Completed courses</span><strong>${profile.completedCourses.length} / ${courseCount}</strong><p>Finish a topic course to earn 50 XP.</p><a class="card-link" href="#discover">Explore courses →</a></div>
+      <div class="card stat-card"><span class="stat-symbol">◈</span><span class="tag">Completed courses</span><strong>${profile.completedCourses.length} / ${courseCount}</strong><p>Finish a topic course to earn 50 XP.</p><button class="button text card-link" data-action="discover">Explore courses →</button></div>
       <div class="card stat-card"><span class="stat-symbol">✧</span><span class="tag">Achievements</span><strong>${earnedBadges.length} / ${badges.length}</strong><div class="mini-badges">${earnedBadges.length ? earnedBadges.map(badge => `<span title="${escapeHTML(badge.title)}">${badge.icon}</span>`).join('') : '<span class="muted-mini">Your first badge awaits</span>'}</div><a class="card-link" href="#achievements">View all badges →</a></div>
     </section>
     <section class="section dashboard-lists">
@@ -270,11 +303,20 @@ function quizDetails(id) {
   return topic ? { questions: topic.questions, title: `${topic.title} quiz` } : null;
 }
 
-function highlightCode(code) {
-  return escapeHTML(code)
-    .replace(/\b(function|const|let|var|return|async|await|try|catch|for|in|def|class|True|False|None)\b/g, '<span class="code-keyword">$1</span>')
-    .replace(/(&quot;[^&]*?&quot;|&#39;[^&]*?&#39;)/g, '<span class="code-string">$1</span>')
-    .replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="code-number">$1</span>');
+function academySearchResults() {
+  if (!academySearch.trim() && academySearchDifficulty === 'All') return '<p>Search by language, topic, or keyword, or choose a difficulty.</p>';
+  const results = searchAcademyLessons(academySearch, academySearchDifficulty);
+  if (!results.length) return '<p>No matching lessons. Try another search or difficulty.</p>';
+  return `<p>${results.length} ${results.length === 1 ? 'lesson' : 'lessons'} found.</p><div class="academy-search-results">${results.map(item => {
+    const language = academyLanguages.find(candidate => candidate.id === item.language);
+    const unlocked = academyLessonUnlocked(item);
+    return `<button type="button" class="academy-search-result" data-action="academy-open:${item.id}" ${unlocked ? '' : 'disabled'}><strong>${escapeHTML(item.title)}</strong><small>${escapeHTML(language.name)} · ${escapeHTML(item.difficulty)}${unlocked ? '' : ' · Locked: pass the previous lesson'}</small></button>`;
+  }).join('')}</div>`;
+}
+
+function updateAcademySearch() {
+  const results = document.querySelector('#academy-search-results');
+  if (results) results.innerHTML = academySearchResults();
 }
 
 function academyPage() {
@@ -286,7 +328,7 @@ function academyPage() {
   const unlocked = academyLessonUnlocked(lesson);
   const lessonIndex = languageLessons.findIndex(item => item.id === lesson.id);
 
-  return `<div class="academy-hero"><div><span class="eyebrow">TechVerse Coding Academy</span><h1>Learn by building.</h1><p>Master ${academyLanguages.map(item => item.name).join(', ')} through clear lessons, guided practice, and real quizzes.</p></div><div class="academy-xp"><span>Academy XP</span><strong>${progress.points} ✦</strong></div></div>
+  return `<div class="academy-hero"><div><span class="eyebrow">TechVerse Coding Academy</span><h1>Learn by building.</h1><p>Master ${academyLanguages.map(item => item.name).join(', ')} through clear lessons, guided practice, and real quizzes. Progress is saved on this device for your local profile.</p></div><div class="academy-xp"><span>Total XP</span><strong>${progress.points} ✦</strong></div></div>
     <section class="language-grid" aria-label="Programming languages">${academyLanguages.map(item => {
       const lessons = academyLessons.filter(candidate => candidate.language === item.id);
       const count = lessons.filter(candidate => progress.academyCompleted.includes(candidate.id)).length;
@@ -294,6 +336,7 @@ function academyPage() {
         <span class="language-logo ${item.color}">${item.icon}</span><span><strong>${item.name}</strong><small>${count} / ${lessons.length} lessons</small></span><span class="language-progress" role="progressbar" aria-label="${item.name} progress" aria-valuenow="${count}" aria-valuemin="0" aria-valuemax="${lessons.length}"><span style="width:${Math.round(count / lessons.length * 100)}%"></span></span>
       </button>`;
     }).join('')}</section>
+    <section class="card academy-search"><h2>Find a lesson</h2><div class="academy-search-controls"><label>Search lessons<input id="academy-search" type="search" value="${escapeHTML(academySearch)}" placeholder="Language, topic, or keyword"></label><label>Filter by difficulty<select id="academy-search-difficulty">${['All', ...academyDifficulties].map(item => `<option value="${item}" ${academySearchDifficulty === item ? 'selected' : ''}>${item === 'All' ? 'All difficulties' : item}</option>`).join('')}</select></label></div><div id="academy-search-results" aria-live="polite">${academySearchResults()}</div></section>
     <section class="difficulty-tabs" aria-label="Difficulty">${academyDifficulties.map(difficulty => `<button class="chip ${academyDifficulty === difficulty ? 'active' : ''}" data-action="academy-difficulty:${difficulty}" aria-pressed="${academyDifficulty === difficulty}">${difficulty}</button>`).join('')}</section>
     <div class="academy-layout">
       <aside class="lesson-track card" aria-label="${language.name} lessons">
@@ -307,22 +350,23 @@ function academyPage() {
           </button>`;
         }).join('')}
       </aside>
-      <div class="academy-lesson">
+      <div class="academy-lesson" id="academy-lesson" tabindex="-1">
         ${!unlocked ? `<div class="card academy-locked"><span class="stat-symbol">🔒</span><h2>Finish the previous lesson to unlock this track</h2><p>Pass the quiz with at least 4 out of 5 correct.</p></div>` : `
           <article class="card lesson-content">
             <div class="lesson-meta"><span class="tag">${language.name}</span><span class="tag">${lesson.difficulty}</span><span>Lesson ${lessonIndex + 1} of ${languageLessons.length}</span></div>
             <h2>${lesson.title}</h2>
+            ${button(profile.savedLessons.includes(lesson.id) ? '★ Remove bookmark' : '☆ Bookmark lesson', `bookmark-lesson:${lesson.id}`, 'secondary')}
             <h3>Learning objectives</h3>
             <ul class="objectives">${lesson.objectives.map(objective => `<li>${escapeHTML(objective)}</li>`).join('')}</ul>
             <h3>Explanation</h3><p>${lesson.explanation}</p>
-            <h3>Code example</h3><pre class="code-example"><code>${highlightCode(lesson.example)}</code></pre>
+            <h3>Code example</h3><pre class="code-example"><code>${highlightAcademyCode(lesson.example, lesson.language)}</code></pre>
           </article>
           <article class="card guided-practice">
             <span class="tag">Guided practice</span><h3>Try it yourself</h3><p>${lesson.practice}</p>
             <label for="academy-practice">Write your code or a short code description</label>
             <textarea id="academy-practice" spellcheck="false" placeholder="Type your solution here..."></textarea>
-            <button class="button secondary" data-action="academy-practice:${lesson.id}">Check practice</button>
-            <p class="feedback" id="academy-practice-feedback" role="status">${progress.academyPractices.includes(lesson.id) ? 'Practice complete.' : 'Complete the activity to mark this practice done.'}</p>
+            <button class="button secondary" data-action="academy-practice:${lesson.id}">Show practice hints</button>
+            <p class="feedback" id="academy-practice-feedback" role="status">Hints look for example terms; your code is not executed or graded.</p>
           </article>
           ${academyQuizMarkup(lesson)}
         `}
@@ -340,9 +384,9 @@ function academyQuizMarkup(lesson) {
     return `<article class="card academy-quiz"><div class="quiz-header"><span>${lesson.title} quiz</span><span>5 questions</span></div><form id="academy-quiz-form">${state.questions.map((question, questionIndex) => `<fieldset class="academy-question"><legend>${questionIndex + 1}. ${escapeHTML(question.q)}</legend><div class="options">${question.choices.map((choice, choiceIndex) => `<label class="academy-choice"><input type="radio" name="academy-q-${questionIndex}" value="${choiceIndex}" ${state.answers[questionIndex] === choiceIndex ? 'checked' : ''}><span>${escapeHTML(choice)}</span></label>`).join('')}</div></fieldset>`).join('')}<button class="button primary" type="submit">Submit 5 answers</button></form></article>`;
   }
   const passed = state.score >= 4;
-  return `<article class="card academy-quiz-results"><span class="tag">${passed ? 'Lesson passed' : 'Keep practicing'}</span><h2>Score: ${state.score}/5</h2><p>${passed ? 'Excellent work. You passed and earned 50 XP.' : 'You need 4/5 to pass. Review the answers below, then retry.'}</p><div class="review-list">${state.questions.map((question, index) => {
+  return `<article class="card academy-quiz-results"><span class="tag">${passed ? 'Lesson passed' : 'Keep practicing'}</span><h2>Score: ${state.score}/5</h2><p>${passed ? (state.firstPass ? 'Excellent work. You passed and earned 50 XP.' : 'Excellent work. You passed again; XP is awarded once per lesson.') : 'You need 4/5 to pass. Review the answers below, then retry.'}</p><div class="review-list">${state.questions.map((question, index) => {
     const correct = state.answers[index] === question.answer;
-    return `<div class="review-item ${correct ? 'correct' : 'incorrect'}"><strong>${index + 1}. ${escapeHTML(question.q)}</strong><p><b>${correct ? 'Correct' : 'Incorrect'}:</b> ${escapeHTML(question.explanation)}</p></div>`;
+    return `<div class="review-item ${correct ? 'correct' : 'incorrect'}"><strong>${index + 1}. ${escapeHTML(question.q)}</strong><p><b>Your answer:</b> ${escapeHTML(question.choices[state.answers[index]])}</p>${correct ? '' : `<p><b>Correct answer:</b> ${escapeHTML(question.choices[question.answer])}</p>`}<p><b>${correct ? 'Correct' : 'Incorrect'}:</b> ${escapeHTML(question.explanation)}</p></div>`;
   }).join('')}</div><button class="button secondary" data-action="academy-start:${lesson.id}">Retry with a different mix</button></article>`;
 }
 
@@ -391,6 +435,86 @@ function achievementsPage() {
     <section class="section">${sectionHeading('Coding Academy history', 'Scores and lesson attempts saved to this profile.')}<div class="card">${academyHistory.length ? academyHistory.map(item => `<p>${item.passed ? '✓' : '↻'} &nbsp; ${escapeHTML(item.title)} · ${item.score}/5${item.passed ? ' · Passed' : ' · Review needed'} <small>${escapeHTML(new Date(item.date).toLocaleDateString())}</small></p>`).join('') : '<div class="empty"><h3>No academy attempts yet</h3><p>Start a Coding Academy quiz to build your learning history.</p><a class="button primary" href="#academy">Open Coding Academy →</a></div>'}</div></section>`;
 }
 
+function controlCenterPage() {
+  const settings = profile.settings;
+  const options = (values, selected) => values.map(([value, label]) => `<option value="${value}" ${selected === value ? 'selected' : ''}>${label}</option>`).join('');
+  return `<div class="control-hero"><span class="eyebrow">Your TechVerse</span><h1>Control Center ⚙</h1><p>Make this space yours. Settings apply to this browser profile only.</p></div>
+    ${controlMessage ? `<p class="notice" role="status">${escapeHTML(controlMessage)}</p>` : ''}
+    <div class="control-grid">
+      <section class="card control-card"><span class="control-icon">👤</span><h2>Account control</h2><p>Edit your name, photo, bio, portfolio, and learning goals.</p><a class="button secondary" href="#account">Open profile →</a><p class="control-note">Passwords and account sign-in are unavailable: this app has no authentication backend.</p></section>
+      <section class="card control-card"><span class="control-icon">🎨</span><h2>Appearance</h2><p>Preview your changes before saving.</p>
+        <form id="appearance-form" class="control-form">
+          <label for="appearance">Theme</label><select id="appearance" name="appearance">${options([['dark','Dark'],['light','Light'],['colorful','Colorful'],['system','System']], settings.appearance)}</select>
+          <label for="theme-color">Accent color</label><select id="theme-color" name="themeColor">${options([['cyan','Cyan'],['purple','Purple'],['blue','Blue'],['green','Green'],['orange','Orange']], settings.themeColor)}</select>
+          <label for="font-size">Interface size</label><select id="font-size" name="fontSize">${options([['small','Small'],['medium','Medium'],['large','Large']], settings.fontSize)}</select>
+          <label for="dashboard-layout">Dashboard layout</label><select id="dashboard-layout" name="dashboardLayout">${options([['comfortable','Comfortable'],['compact','Compact'],['wide','Wide']], settings.dashboardLayout)}</select>
+          <label class="control-check"><input type="checkbox" name="animations" ${settings.animations ? 'checked' : ''}> Enable animations</label>
+          <label class="control-check"><input type="checkbox" name="reducedMotion" ${settings.accessibility.reducedMotion ? 'checked' : ''}> Reduce motion</label>
+          <div class="control-actions"><button type="button" class="button secondary" data-action="preview-appearance">Preview</button><button type="submit" class="button primary">Save appearance</button><button type="button" class="button secondary" data-action="cancel-preview">Cancel preview</button></div>
+        </form></section>
+      <section class="card control-card"><span class="control-icon">🌐</span><h2>Time zone</h2><p>Use your device's time zone or choose one for the clock and greeting. Streaks and daily challenges use your device's date.</p><form id="time-zone-form" class="control-form"><label for="time-zone">Clock time zone</label><select id="time-zone" name="timeZone"><option value="system" ${settings.timeZone === 'system' ? 'selected' : ''}>Use device time zone</option>${timeZoneOptions(settings.timeZone).map(zone => `<option value="${escapeHTML(zone)}" ${settings.timeZone === zone ? 'selected' : ''}>${escapeHTML(zone.replaceAll('_', ' '))}</option>`).join('')}</select><button class="button secondary" type="submit">Save time zone</button><p class="form-feedback" role="alert"></p></form></section>
+      <section class="card control-card"><span class="control-icon">🔔</span><h2>Notifications</h2><p>In-app reminders appear when you open TechVerse. Notifications are stored on this device and are not sent in the background or by email.</p>
+        <form id="notifications-form" class="control-form">
+          <label class="control-check"><input type="checkbox" name="dailyReminders" ${settings.notifications.dailyReminders ? 'checked' : ''}> Daily learning reminder</label>
+          <label class="control-check"><input type="checkbox" name="challengeReminders" ${settings.notifications.challengeReminders ? 'checked' : ''}> Daily challenge reminder</label>
+          <label class="control-check"><input type="checkbox" name="achievements" ${settings.notifications.achievements ? 'checked' : ''}> Achievement alerts</label>
+          <label class="control-check"><input type="checkbox" name="learningAlerts" ${settings.notifications.learningAlerts ? 'checked' : ''}> Quiz and lesson alerts</label>
+          <button class="button secondary" type="submit">Save notification settings</button>
+        </form><h3>Recent notifications</h3>${profile.notices.length ? `<div class="notification-list">${profile.notices.map(item => `<div class="control-row"><p>${escapeHTML(item.message)}</p><small>${escapeHTML(new Date(item.date).toLocaleDateString())}</small></div>`).join('')}</div>${button('Clear notifications', 'clear-notices', 'secondary')}` : '<p>No notifications yet.</p>'}
+      </section>
+      <section class="card control-card"><span class="control-icon">🛡</span><h2>Privacy &amp; security</h2><p>Local profiles are stored in this browser and are accessible to anyone using it. Profile visibility and password security require an account backend.</p><button class="button secondary" data-action="export-profile">Download profile data</button></section>
+      <section class="card control-card"><span class="control-icon">🚀</span><h2>Learning controls</h2><p>Manage your goals, portfolio and bookmarks, or review your real learning activity.</p><a class="button secondary" href="#account">Manage learning →</a> <a class="button secondary" href="#achievements">View progress →</a></section>
+      <section class="card control-card"><span class="control-icon">💬</span><h2>Help &amp; support</h2><details><summary>Where is my progress saved?</summary><p>In this browser. Clearing site data removes it; download your data first.</p></details><details><summary>How do I unlock lessons?</summary><p>Pass the previous lesson’s quiz with at least four correct answers.</p></details><p>Call support: <a class="card-link" href="tel:+14106550065">410-655-0065</a></p><p>Online problem reporting is not configured.</p></section>
+      <section class="card control-card"><span class="control-icon">✦</span><h2>About TechVerse</h2><p>Version 1.0.0 · Explore technology through lessons, games and creative challenges.</p><p>Terms are not configured.</p></section>
+    </div>`;
+}
+
+function accountPage() {
+  const earned = badges.filter(badge => badge.earned(progress));
+  const editing = profile.projects.find(project => project.id === editingProjectId);
+  const completedLessons = academyLessons.filter(lesson => progress.academyCompleted.includes(lesson.id));
+  const completedPaths = academyLanguages.filter(language => academyLessons.filter(lesson => lesson.language === language.id).every(lesson => progress.academyCompleted.includes(lesson.id)));
+  const certificate = completedPaths.find(language => language.id === certificateLanguage);
+  const recentAttempts = progress.academyHistory.filter(item => typeof item.title === 'string' && Number.isInteger(item.score) && item.score >= 0 && item.score <= 5 && typeof item.date === 'string' && Number.isFinite(Date.parse(item.date))).slice(0, 5);
+  return `<div class="control-hero account-hero"><div class="avatar account-avatar frame-${profile.avatarFrame}">${avatarContent(profile)}</div><div><span class="eyebrow">Local profile</span><h1>${escapeHTML(profile.name)}</h1><p>${profile.username ? '@' + escapeHTML(profile.username) : 'Add a username to personalize your profile.'} ${profile.bio ? '· ' + escapeHTML(profile.bio) : ''}</p><small>${profile.createdAt ? `Local profile created ${escapeHTML(new Date(profile.createdAt).toLocaleDateString())}` : 'Creation date unavailable for this profile.'}</small></div></div>
+    <p class="control-note">This profile is saved only in this browser. It is not a sign-in account and is not private from other users of this device.</p>
+    ${controlMessage ? `<p class="notice" role="status">${escapeHTML(controlMessage)}</p>` : ''}
+    ${certificate ? `<section class="card completion-certificate" id="completion-certificate" tabindex="-1" aria-labelledby="certificate-title"><span class="tag">TechVerse Coding Academy</span><h2 id="certificate-title">Certificate of completion</h2><p>This recognizes</p><h3>${escapeHTML(profile.name)}</h3><p>for passing all lessons in the <strong>${escapeHTML(certificate.name)}</strong> learning path.</p><p>${progress.academyPathCompletedAt[certificate.id] ? `Completed ${escapeHTML(new Date(progress.academyPathCompletedAt[certificate.id]).toLocaleDateString())}` : 'Completion date was not recorded.'}</p><p class="control-note">Generated from this browser’s local profile; not independently verified.</p><div class="control-actions certificate-actions"><button class="button primary" data-action="print-certificate">Print or save as PDF</button><button class="button secondary" data-action="close-certificate">Close certificate</button></div></section>` : ''}
+    <div class="control-grid">
+      <section class="card control-card"><h2>✎ Edit profile</h2><form id="account-profile-form" class="control-form">
+        <label for="account-name">Display name</label><input id="account-name" name="name" maxlength="32" required value="${escapeHTML(profile.name)}">
+        <label for="account-username">Username (optional, letters, numbers, underscore)</label><input id="account-username" name="username" maxlength="32" pattern="[A-Za-z0-9_]{3,32}" value="${escapeHTML(profile.username)}">
+        <label for="account-bio">Short bio</label><textarea id="account-bio" name="bio" maxlength="240">${escapeHTML(profile.bio)}</textarea>
+        <label for="account-avatar">Fallback avatar (used without a picture)</label><select id="account-avatar" name="avatar">${avatarOptions.map(avatar => `<option value="${escapeHTML(avatar)}" ${profile.avatar === avatar ? 'selected' : ''}>${escapeHTML(avatar)}</option>`).join('')}</select>
+        <label for="account-picture">Profile picture from gallery or files (up to 25 MB)</label><input id="account-picture" name="picture" type="file" accept="image/*"><p>Large photos are resized on this device before saving. Some formats depend on your browser.</p>
+        ${profile.picture ? `<a class="button secondary" href="${escapeHTML(profile.picture)}" download="techverse-profile.${profile.picture.startsWith('data:image/jpeg;') ? 'jpg' : profile.picture.startsWith('data:image/webp;') ? 'webp' : 'png'}">Download profile picture</a><label class="control-check"><input type="checkbox" name="removePicture"> Remove current picture</label>` : '<p>Save a profile picture to make it available for download.</p>'}
+        <label for="account-frame">Avatar frame</label><select id="account-frame" name="frame">${[['default','Default'],['cyan','Cyan'],['gold','Gold'],['purple','Purple']].map(([value,label]) => `<option value="${value}" ${profile.avatarFrame === value ? 'selected' : ''}>${label}</option>`).join('')}</select>
+        <button class="button primary" type="submit">Save profile</button><p class="form-feedback" role="alert"></p></form></section>
+      <section class="card control-card"><h2>✦ Learning statistics</h2><div class="control-stats"><div><strong>${progress.points}</strong><span>XP</span></div><div><strong>${xpLevel(progress.points).level}</strong><span>Level</span></div><div><strong>${currentStreak(profile)}</strong><span>Day streak</span></div><div><strong>${completedLessons.length}</strong><span>Lessons passed</span></div></div>
+        <h3>Skills overview</h3><p>Lessons passed in each language; this is not a proficiency assessment.</p>${academyLanguages.map(language => {
+          const lessons = academyLessons.filter(lesson => lesson.language === language.id);
+          const count = lessons.filter(lesson => progress.academyCompleted.includes(lesson.id)).length;
+          return `<div class="skill-progress"><span>${escapeHTML(language.name)} · ${count}/${lessons.length} lessons</span><div class="progress-track" role="progressbar" aria-label="${escapeHTML(language.name)} lessons passed" aria-valuenow="${count}" aria-valuemin="0" aria-valuemax="${lessons.length}"><span style="width:${Math.round(count / lessons.length * 100)}%"></span></div></div>`;
+        }).join('')}
+        <h3>Recent learning activity</h3>${recentAttempts.length ? recentAttempts.map(item => `<p>${escapeHTML(item.title)} · ${item.score}/5 ${item.passed ? '· Passed' : '· Not passed'} · ${escapeHTML(new Date(item.date).toLocaleDateString())}</p>`).join('') : '<p>No academy quiz attempts yet.</p>'}
+        ${profile.streak.lastActive ? `<p>Last learning day: ${escapeHTML(profile.streak.lastActive)}</p>` : ''}
+        <h3>Completed lessons</h3>${completedLessons.length ? completedLessons.map(lesson => `<p>✓ ${escapeHTML(lesson.title)}${Number.isInteger(progress.academyScores[lesson.id]) && progress.academyScores[lesson.id] >= 0 && progress.academyScores[lesson.id] <= 5 ? ` · Best: ${progress.academyScores[lesson.id]}/5` : ''}</p>`).join('') : '<p>No academy lessons passed yet.</p>'}
+        <h3>Achievements</h3>${earned.length ? `<div class="control-badges">${earned.map(badge => `<span title="${escapeHTML(badge.description)}">${badge.icon} ${escapeHTML(badge.title)}</span>`).join('')}</div>` : '<p>No badges unlocked yet.</p>'}<a href="#achievements" class="card-link">View activity and badges →</a></section>
+      <section class="card control-card"><h2>🎯 Learning goals</h2><p>${profile.goals.filter(goal => goal.done).length} of ${profile.goals.length} goals completed.</p><form id="goal-form" class="control-form"><label for="goal-title">New goal</label><input id="goal-title" name="title" maxlength="120" required placeholder="e.g. Complete a Python lesson"><button class="button secondary" type="submit">Add goal</button></form>
+        ${profile.goals.length ? profile.goals.map(goal => `<div class="control-row"><label><input type="checkbox" data-action="toggle-goal:${escapeHTML(goal.id)}" ${goal.done ? 'checked' : ''}> ${escapeHTML(goal.title)}</label><button class="button secondary compact-button" data-action="delete-goal:${escapeHTML(goal.id)}">Delete</button></div>`).join('') : '<p>No goals yet.</p>'}</section>
+      <section class="card control-card" id="portfolio-section" tabindex="-1"><h2>⌨ My portfolio</h2><p>Save project details and optional GitHub links locally.</p><form id="portfolio-form" class="control-form">
+        <label for="project-title">Project name</label><input id="project-title" name="title" maxlength="80" required value="${escapeHTML(editing?.title || '')}">
+        <label for="project-tech">Technologies</label><input id="project-tech" name="technologies" maxlength="120" value="${escapeHTML(editing?.technologies || '')}" placeholder="HTML, CSS, JavaScript">
+        <label for="project-github">GitHub URL (optional)</label><input id="project-github" name="github" type="url" value="${escapeHTML(editing?.github || '')}" placeholder="https://github.com/...">
+        <button class="button secondary" type="submit">${editing ? 'Update project' : 'Add project'}</button>${editing ? '<button class="button secondary" type="button" data-action="cancel-project">Cancel editing</button>' : ''}<p class="form-feedback" role="alert"></p></form>
+        ${profile.projects.length ? profile.projects.map(project => `<div class="control-row"><div><strong>${escapeHTML(project.title)}</strong><p>${escapeHTML(project.technologies)}</p>${project.github ? `<a class="card-link" href="${escapeHTML(project.github)}" target="_blank" rel="noopener noreferrer">Open GitHub ↗</a>` : ''}</div><div><button class="button secondary compact-button" data-action="edit-project:${escapeHTML(project.id)}">Edit</button> <button class="button secondary compact-button" data-action="delete-project:${escapeHTML(project.id)}">Delete</button></div></div>`).join('') : '<p>No projects yet.</p>'}</section>
+      <section class="card control-card"><h2>🔖 Saved learning</h2><h3>Bookmarked lessons</h3>${profile.savedLessons.length ? profile.savedLessons.map(id => academyLessons.find(lesson => lesson.id === id)).filter(Boolean).map(lesson => `<div class="control-row"><button class="button text" data-action="open-saved-lesson:${lesson.id}">${escapeHTML(lesson.title)} →</button><button class="button secondary compact-button" data-action="bookmark-lesson:${lesson.id}">Remove</button></div>`).join('') : '<p>No lessons bookmarked yet. Bookmark one in Coding Academy.</p>'}
+        <h3>Saved discoveries</h3>${profile.savedDiscoveries.length ? profile.savedDiscoveries.map(id => topicById(id)).filter(Boolean).map(topic => `<p><a class="card-link" href="#${topic.id}">${escapeHTML(topic.short)} →</a></p>`).join('') : '<p>No discoveries saved yet.</p>'}
+        <h3>Completed learning paths</h3>${completedPaths.length ? completedPaths.map(language => `<div class="control-row"><strong>✓ ${escapeHTML(language.name)}</strong><button class="button secondary compact-button" data-action="view-certificate:${language.id}">View certificate</button></div>`).join('') : '<p>Pass every lesson in a language to unlock its local completion certificate.</p>'}<p class="control-note">Certificates are based on local progress and are not independently verified.</p></section>
+      <section class="card control-card"><h2>🔒 Connected accounts</h2><p>GitHub and Google sign-in, passwords, and profile visibility require an account backend and are unavailable here. GitHub project links are not connected sign-in accounts.</p><a href="#settings" class="button secondary">Control Center →</a></section>
+    </div>`;
+}
+
 function activityName(id) {
   if (id === 'memory') return 'Memory match';
   if (id === 'coding-challenge') return 'Coding playground challenge';
@@ -411,7 +535,7 @@ function renderView() {
   });
   const view = document.querySelector('#view');
   const topic = topicById(current);
-  view.innerHTML = search ? searchPage() : current === 'home' ? homePage() : current === 'academy' ? academyPage() : topic ? topicPage(topic) : current === 'coding' ? codingPage() : current === 'games' ? gamesPage() : achievementsPage();
+  view.innerHTML = search ? searchPage() : current === 'home' ? homePage() : current === 'academy' ? academyPage() : current === 'settings' ? controlCenterPage() : current === 'account' ? accountPage() : topic ? topicPage(topic) : current === 'coding' ? codingPage() : current === 'games' ? gamesPage() : achievementsPage();
   if (!search && current === 'coding') runPreview();
 }
 
@@ -433,11 +557,160 @@ function newMemory() {
   return { cards, flipped: [], matched: [], locked: false, firstTime: false };
 }
 
-app.addEventListener('input', event => {
-  if (event.target.id === 'editor') editorCode = event.target.value;
+app.addEventListener('change', async event => {
+  if (event.target.id === 'academy-search-difficulty') {
+    academySearchDifficulty = event.target.value;
+    updateAcademySearch();
+    return;
+  }
+  if (event.target.id !== 'welcome-picture') return;
+  const input = event.target;
+  const file = input.files[0];
+  if (!file) return;
+  const profileId = profile.id;
+  const status = document.querySelector('#welcome-picture-status');
+  const remove = document.querySelector('[data-action="remove-welcome-picture"]');
+  const avatars = document.querySelectorAll('[data-action^="choose-avatar:"]');
+  input.disabled = true;
+  if (remove) remove.disabled = true;
+  avatars.forEach(avatar => { avatar.disabled = true; });
+  status.setAttribute('role', 'status');
+  status.textContent = 'Reading your picture…';
+  try {
+    const picture = await readProfilePicture(file);
+    if (profile.id !== profileId || !input.isConnected) return;
+    profile = { ...profile, picture };
+    welcomeError = !saveUserState();
+    welcomeMessage = welcomeError ? 'Your picture could not be saved in this browser.' : 'Profile picture saved in this browser.';
+    renderView();
+    document.querySelector('#welcome-picture')?.focus();
+  } catch (error) {
+    if (profile.id !== profileId || !input.isConnected) return;
+    status.setAttribute('role', 'alert');
+    status.textContent = error.message;
+    input.disabled = false;
+    input.value = '';
+    if (remove) remove.disabled = false;
+    avatars.forEach(avatar => { avatar.disabled = false; });
+  }
 });
 
-app.addEventListener('submit', event => {
+app.addEventListener('input', event => {
+  if (event.target.id === 'editor') editorCode = event.target.value;
+  if (event.target.id === 'academy-search') {
+    academySearch = event.target.value;
+    updateAcademySearch();
+  }
+});
+
+function appearanceFromForm(form) {
+  const data = new FormData(form);
+  return {
+    ...profile.settings,
+    appearance: data.get('appearance'),
+    themeColor: data.get('themeColor'),
+    fontSize: data.get('fontSize'),
+    dashboardLayout: data.get('dashboardLayout'),
+    animations: data.has('animations'),
+    accessibility: { ...profile.settings.accessibility, reducedMotion: data.has('reducedMotion') }
+  };
+}
+
+app.addEventListener('submit', async event => {
+  if (event.target.id === 'time-zone-form') {
+    event.preventDefault();
+    const timeZone = new FormData(event.target).get('timeZone');
+    if (!isValidTimeZone(timeZone)) {
+      event.target.querySelector('.form-feedback').textContent = 'Choose a supported time zone.';
+      return;
+    }
+    profile = { ...profile, settings: { ...profile.settings, timeZone } };
+    controlMessage = saveUserState() ? 'Time zone saved to this browser profile.' : 'Time zone could not be saved.';
+    renderView();
+  }
+  if (event.target.id === 'notifications-form') {
+    event.preventDefault();
+    const data = new FormData(event.target);
+    profile = { ...profile, settings: { ...profile.settings, notifications: {
+      ...profile.settings.notifications,
+      dailyReminders: data.has('dailyReminders'),
+      challengeReminders: data.has('challengeReminders'),
+      achievements: data.has('achievements'),
+      learningAlerts: data.has('learningAlerts')
+    } } };
+    const saved = saveUserState();
+    if (saved) refreshReminders();
+    controlMessage = saved && !storageWarning ? 'Notification settings saved to this browser profile.' : 'Notification settings could not be saved.';
+    renderView();
+  }
+  if (event.target.id === 'appearance-form') {
+    event.preventDefault();
+    profile = { ...profile, settings: appearanceFromForm(event.target) };
+    controlMessage = saveUserState() ? 'Appearance saved to this browser profile.' : 'Appearance could not be saved.';
+    renderView();
+  }
+  if (event.target.id === 'account-profile-form') {
+    event.preventDefault();
+    const form = event.target;
+    const feedback = form.querySelector('.form-feedback');
+    const data = new FormData(form);
+    const name = String(data.get('name')).trim();
+    const username = String(data.get('username')).trim();
+    if (!name || (username && !/^[A-Za-z0-9_]{3,32}$/.test(username))) {
+      feedback.textContent = 'Enter a display name and a valid username.';
+      return;
+    }
+    let picture = data.has('removePicture') ? '' : profile.picture;
+    const file = form.querySelector('#account-picture').files[0];
+    if (data.has('removePicture') && profile.picture && !file && !confirm('Remove your current profile picture?')) return;
+    if (file) {
+      const profileId = profile.id;
+      const submit = form.querySelector('[type="submit"]');
+      submit.disabled = true;
+      feedback.textContent = 'Preparing your picture…';
+      try {
+        picture = await readProfilePicture(file);
+      } catch (error) {
+        feedback.textContent = error.message;
+        submit.disabled = false;
+        return;
+      }
+      if (profile.id !== profileId || !form.isConnected) return;
+      submit.disabled = false;
+    }
+    profile = { ...profile, name, username, bio: String(data.get('bio')).trim(), avatar: String(data.get('avatar')), avatarFrame: String(data.get('frame')), picture };
+    controlMessage = saveUserState() ? 'Profile saved to this browser.' : 'Profile could not be saved.';
+    renderView();
+  }
+  if (event.target.id === 'goal-form') {
+    event.preventDefault();
+    const title = String(new FormData(event.target).get('title')).trim();
+    if (!title) {
+      event.target.querySelector('input').setCustomValidity('Enter a goal.');
+      event.target.querySelector('input').reportValidity();
+      event.target.querySelector('input').setCustomValidity('');
+      return;
+    }
+    profile = { ...profile, goals: [...profile.goals, { id: `${Date.now()}-${Math.random().toString(36).slice(2)}`, title, done: false }] };
+    controlMessage = saveUserState() ? 'Goal added.' : 'Goal could not be saved.';
+    renderView();
+  }
+  if (event.target.id === 'portfolio-form') {
+    event.preventDefault();
+    const form = event.target;
+    const data = new FormData(form);
+    const title = String(data.get('title')).trim();
+    const github = String(data.get('github')).trim();
+    if (!title || (github && !isGitHubUrl(github))) {
+      form.querySelector('.form-feedback').textContent = 'Enter a project name and an HTTPS github.com URL, or leave the URL blank.';
+      return;
+    }
+    const project = { id: editingProjectId || `${Date.now()}-${Math.random().toString(36).slice(2)}`, title, technologies: String(data.get('technologies')).trim(), github };
+    profile = { ...profile, projects: editingProjectId ? profile.projects.map(item => item.id === editingProjectId ? project : item) : [...profile.projects, project] };
+    editingProjectId = null;
+    controlMessage = saveUserState() ? 'Project saved.' : 'Project could not be saved.';
+    renderView();
+  }
   if (event.target.id === 'academy-quiz-form') {
     event.preventDefault();
     const form = new FormData(event.target);
@@ -447,8 +720,9 @@ app.addEventListener('submit', event => {
       return answer === null ? null : Number(answer);
     });
     if (academyQuizState.answers.includes(null)) {
-      const feedback = document.createElement('p');
+      const feedback = event.target.querySelector('[data-quiz-error]') || document.createElement('p');
       feedback.className = 'feedback';
+      feedback.dataset.quizError = '';
       feedback.setAttribute('role', 'alert');
       feedback.textContent = 'Answer all five questions before submitting.';
       event.target.querySelector('[type="submit"]').before(feedback);
@@ -458,7 +732,7 @@ app.addEventListener('submit', event => {
       score + (academyQuizState.answers[index] === question.answer ? 1 : 0), 0);
     academyQuizState.submitted = true;
     const lesson = academyLessons.find(item => item.id === academyQuizState.lessonId);
-    if (lesson) saveAcademyQuiz(lesson, academyQuizState.score);
+    if (lesson) academyQuizState.firstPass = saveAcademyQuiz(lesson, academyQuizState.score, academyQuizState.questions);
     renderView();
   }
   if (event.target.id === 'edit-profile-form') {
@@ -480,7 +754,13 @@ app.addEventListener('submit', event => {
     userState = result.state;
     profile = activeProfile(userState);
     progress = profile.progress;
+    academyQuizState = null;
+    lastAcademyQuestions = {};
+    certificateLanguage = null;
+    welcomeMessage = '';
+    welcomeError = false;
     saveUserState();
+    refreshReminders();
     renderProfileDialog();
     renderView();
   }
@@ -496,6 +776,96 @@ app.addEventListener('click', event => {
   const target = event.target.closest('[data-action]');
   if (!target) return;
   const [action, value] = target.dataset.action.split(':');
+  if (action === 'view-projects') focusPortfolio = true;
+  if (action === 'choose-avatar' && avatarOptions.includes(value)) {
+    if (profile.picture && !confirm('Use this avatar and remove your current profile picture?')) return;
+    profile = { ...profile, avatar: value, picture: '' };
+    welcomeError = !saveUserState();
+    welcomeMessage = welcomeError ? 'Your avatar could not be saved in this browser.' : 'Avatar saved in this browser.';
+    renderView();
+    document.querySelector(`[data-action="choose-avatar:${value}"]`)?.focus();
+  }
+  if (action === 'remove-welcome-picture' && profile.picture && confirm('Remove your current profile picture?')) {
+    profile = { ...profile, picture: '' };
+    welcomeError = !saveUserState();
+    welcomeMessage = welcomeError ? 'The picture change could not be saved in this browser.' : 'Profile picture removed.';
+    renderView();
+    document.querySelector('#welcome-picture')?.focus();
+  }
+  if (action === 'view-certificate') {
+    const language = academyLanguages.find(item => item.id === value);
+    const lessons = academyLessons.filter(item => item.language === value);
+    if (language && lessons.length && lessons.every(item => progress.academyCompleted.includes(item.id))) {
+      certificateLanguage = value;
+      renderView();
+      document.querySelector('#completion-certificate')?.focus();
+    }
+  }
+  if (action === 'close-certificate') {
+    const language = certificateLanguage;
+    certificateLanguage = null;
+    renderView();
+    document.querySelector(`[data-action="view-certificate:${language}"]`)?.focus();
+  }
+  if (action === 'print-certificate' && document.querySelector('#completion-certificate')) window.print();
+  if (action === 'clear-notices' && confirm('Clear all notifications for this profile?')) {
+    profile = { ...profile, notices: [] };
+    controlMessage = saveUserState() ? 'Notifications cleared.' : 'Notifications could not be saved.';
+    renderView();
+  }
+  if (action === 'preview-appearance') {
+    applyPreferences(appearanceFromForm(document.querySelector('#appearance-form')));
+    controlMessage = 'Previewing appearance. Select Save appearance to keep it.';
+    const notice = document.querySelector('#control-preview-status');
+    if (notice) notice.textContent = controlMessage;
+    else target.closest('form').insertAdjacentHTML('beforeend', `<p id="control-preview-status" role="status">${escapeHTML(controlMessage)}</p>`);
+  }
+  if (action === 'cancel-preview') {
+    controlMessage = 'Preview cancelled.';
+    applyPreferences();
+    renderView();
+  }
+  if (action === 'export-profile') {
+    const blob = new Blob([JSON.stringify(profile, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'techverse-profile.json';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+  if (action === 'toggle-goal') {
+    profile = { ...profile, goals: profile.goals.map(goal => goal.id === value ? { ...goal, done: !goal.done } : goal) };
+    controlMessage = saveUserState() ? 'Goal updated.' : 'Goal could not be saved.';
+    renderView();
+  }
+  if (action === 'delete-goal' && confirm('Delete this goal?')) {
+    profile = { ...profile, goals: profile.goals.filter(goal => goal.id !== value) };
+    controlMessage = saveUserState() ? 'Goal deleted.' : 'Goal could not be saved.';
+    renderView();
+  }
+  if (action === 'edit-project') { editingProjectId = value; renderView(); }
+  if (action === 'cancel-project') { editingProjectId = null; renderView(); }
+  if (action === 'delete-project' && confirm('Delete this portfolio project?')) {
+    profile = { ...profile, projects: profile.projects.filter(project => project.id !== value) };
+    if (editingProjectId === value) editingProjectId = null;
+    controlMessage = saveUserState() ? 'Project deleted.' : 'Project could not be saved.';
+    renderView();
+  }
+  if (action === 'bookmark-lesson' && academyLessons.some(lesson => lesson.id === value)) {
+    if (profile.savedLessons.includes(value) && !confirm('Remove this lesson bookmark?')) return;
+    profile = { ...profile, savedLessons: profile.savedLessons.includes(value) ? profile.savedLessons.filter(id => id !== value) : [...profile.savedLessons, value] };
+    controlMessage = saveUserState() ? 'Bookmark updated.' : 'Bookmark could not be saved.';
+    renderView();
+  }
+  if (action === 'open-saved-lesson') {
+    const lesson = academyLessons.find(item => item.id === value);
+    if (lesson) {
+      academyLanguage = lesson.language;
+      academyDifficulty = lesson.difficulty;
+      location.hash = 'academy';
+    }
+  }
   if (action === 'discover') document.querySelector('#discover')?.scrollIntoView({ behavior: 'smooth' });
   if (action === 'open-profile') renderProfileDialog();
   if (action === 'close-profile') document.querySelector('#profile-dialog-root').innerHTML = '';
@@ -503,7 +873,15 @@ app.addEventListener('click', event => {
     userState = switchProfile(userState, value);
     profile = activeProfile(userState);
     progress = profile.progress;
+    academyQuizState = null;
+    lastAcademyQuestions = {};
+    editingProjectId = null;
+    certificateLanguage = null;
+    welcomeMessage = '';
+    welcomeError = false;
+    controlMessage = '';
     saveUserState();
+    refreshReminders();
     renderProfileDialog();
     renderView();
   }
@@ -525,11 +903,12 @@ app.addEventListener('click', event => {
   }
   if (action === 'academy-open') {
     const lesson = academyLessons.find(item => item.id === value);
-    if (lesson) {
+    if (lesson && academyLessonUnlocked(lesson)) {
       academyLanguage = lesson.language;
       academyDifficulty = lesson.difficulty;
       academyQuizState = null;
       renderView();
+      document.querySelector('#academy-lesson')?.focus();
     }
   }
   if (action === 'academy-locked') {
@@ -549,14 +928,16 @@ app.addEventListener('click', event => {
     const text = input.value.toLowerCase();
     const missing = lesson.keywords.filter(keyword => !text.includes(keyword.toLowerCase()));
     if (missing.length === 0 && text.trim().length > 0) {
-      completeAcademyPractice(lesson);
-      feedback.textContent = 'Practice complete. Great work!';
+      feedback.textContent = 'You included the suggested terms. Compare your solution with the example; this check does not run or grade code.';
     } else {
-      feedback.textContent = `Try again. Include: ${missing.slice(0, 3).join(', ')}.`;
+      feedback.textContent = `Consider using: ${missing.slice(0, 3).join(', ')}. These are hints, not a code evaluation.`;
     }
   }
   if (action === 'complete-course' && topicById(value) && !profile.completedCourses.includes(value)) {
+    const previous = progress;
     profile = completeCourse(profile, value).profile;
+    profile = notifyAchievements(profile, previous);
+    profile = addNotice(profile, 'learningAlerts', `Completed ${topicById(value).title}.`);
     saveUserState();
     renderView();
   }
@@ -636,14 +1017,38 @@ window.addEventListener('hashchange', () => {
   quizState = null;
   memory = null;
   academyQuizState = null;
+  editingProjectId = null;
+  certificateLanguage = null;
+  welcomeMessage = '';
+  welcomeError = false;
+  controlMessage = '';
+  applyPreferences();
   const input = document.querySelector('#search');
   if (input) input.value = '';
   renderView();
-  window.scrollTo(0, 0);
+  if (focusPortfolio && route() === 'account') {
+    document.querySelector('#portfolio-section')?.focus();
+  } else {
+    window.scrollTo(0, 0);
+  }
+  focusPortfolio = false;
 });
 
+window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+  if (profile.settings.appearance === 'system') applyPreferences();
+});
+
+document.addEventListener('visibilitychange', () => { if (!document.hidden) updateClock(); });
+setTimeout(() => {
+  updateClock();
+  setInterval(updateClock, 60000);
+}, 60000 - Date.now() % 60000);
+
 try {
+  applyPreferences();
   renderShell();
+  refreshReminders();
+  if (route() === 'settings') renderView();
 } catch (error) {
   console.error(error);
   app.innerHTML = '<div class="loading" role="alert">Something went wrong while loading TechVerse. Please refresh the page.</div>';
