@@ -27,6 +27,15 @@ test('clock follows daylight saving changes in New York, London, and Sydney', ()
   assert.equal(timeInZone(new Date('2026-04-04T16:30:00Z'), 'Australia/Sydney').hour, 2);
 });
 
+test('clock date follows the selected time zone across midnight and year boundaries', () => {
+  const instant = new Date('2026-12-31T16:30:00Z');
+  for (const zone of ['America/New_York', 'Asia/Tokyo']) {
+    const expected = new Intl.DateTimeFormat(undefined, { timeZone: zone, year: 'numeric', month: 'short', day: 'numeric' }).format(instant);
+    assert.equal(timeInZone(instant, zone).dateText, expected);
+  }
+  assert.notEqual(timeInZone(instant, 'America/New_York').dateText, timeInZone(instant, 'Asia/Tokyo').dateText);
+});
+
 test('invalid manual time zones are rejected', () => {
   assert.equal(isValidTimeZone('system'), true);
   assert.equal(isValidTimeZone('UTC'), true);

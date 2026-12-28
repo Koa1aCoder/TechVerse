@@ -186,7 +186,8 @@ function updateClock() {
   const date = new Date();
   const clock = document.querySelector('[data-world-clock]');
   if (clock) {
-    clock.textContent = timeInZone(date, profile.settings.timeZone).text;
+    const localTime = timeInZone(date, profile.settings.timeZone);
+    clock.textContent = `${localTime.dateText}\n${localTime.text}`;
     clock.dateTime = date.toISOString();
     clock.title = profile.settings.timeZone === 'system' ? `Device time zone: ${Intl.DateTimeFormat().resolvedOptions().timeZone}` : profile.settings.timeZone;
   }
@@ -217,7 +218,7 @@ function renderShell() {
     </aside>
     <main class="main">
       <header class="topbar"><div class="top-welcome"><strong>Your universe awaits.</strong>Keep exploring, keep growing.</div>
-        <div class="top-actions"><time class="world-clock" data-world-clock aria-label="Current time"></time><label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Search anything..." aria-label="Search TechVerse"></label><a class="notification-link" href="#settings" aria-label="Open notification settings">🔔 <span data-notification-count>${profile.notices.length}</span></a><div class="points"><b>✦</b><span data-points>${progress.points}</span> XP · Lv <span data-profile-level>${xpLevel(progress.points).level}</span></div><button class="avatar profile-trigger" data-action="open-profile" aria-label="Manage profiles"><span data-profile-avatar>${escapeHTML(profile.avatar)}</span></button></div>
+        <div class="top-actions"><time class="world-clock" data-world-clock></time><label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Search anything..." aria-label="Search TechVerse"></label><a class="notification-link" href="#settings" aria-label="Open notification settings">🔔 <span data-notification-count>${profile.notices.length}</span></a><div class="points"><b>✦</b><span data-points>${progress.points}</span> XP · Lv <span data-profile-level>${xpLevel(progress.points).level}</span></div><button class="avatar profile-trigger" data-action="open-profile" aria-label="Manage profiles"><span data-profile-avatar>${escapeHTML(profile.avatar)}</span></button></div>
       </header>
       <div class="content"><div id="storage-notice" class="notice" role="status" hidden></div><div id="view"></div>
         <footer class="footer"><span>© ${new Date().getFullYear()} TechVerse. Made for curious minds.</span><span>Explore technology. Discover tomorrow. ✦</span></footer>

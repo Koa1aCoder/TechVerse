@@ -22,8 +22,9 @@ export function timeZoneOptions(selected = 'system') {
 export function timeInZone(date = new Date(), timeZone = 'system') {
   const options = timeZone === 'system' ? {} : { timeZone };
   const formatter = new Intl.DateTimeFormat(undefined, { ...options, hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
+  const dateText = new Intl.DateTimeFormat(undefined, { ...options, year: 'numeric', month: 'short', day: 'numeric' }).format(date);
   const hour = Number(new Intl.DateTimeFormat('en-GB', { ...options, hour: '2-digit', hourCycle: 'h23' }).format(date));
-  return { text: formatter.format(date), hour };
+  return { text: formatter.format(date), dateText, hour };
 }
 
 export const avatarOptions = [
